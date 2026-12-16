@@ -52,10 +52,23 @@ times (`action_t`) are only a model input now. The upstream sources the tests co
 - `core/run_tests.sh` passes: the C output parser (including curvature and acceleration from the `action` slice) matches the Python oracle built
   on the v1.0 upstream sources to 1.5e-7 relative; mutation checks (a changed offset or constant in `opcore.c`) fail the comparison.
 
-**Not yet run with the 1.0 model** (needs the macOS CI): Core ML prediction on a Mac, the app build, and the app's self-test in the simulators.
-The self-test's pass limits are unchanged (mean abs difference < 0.05, max < 3.0 against the float32 fixtures); whether Core ML's float16 stays
-inside them for this model is not known. Everything below this line in this section was measured with the previous model and does not apply to
-the current one until the CI has run again.
+**With the openpilot 1.0 model, on GitHub's hosted Macs** (run of 2026-12-16; the self-test's pass limits are unchanged: mean abs
+difference < 0.05 and max < 3.0 against the float32 fixtures):
+
+| Core ML build | synthetic frames: worst / mean | real frames: worst / mean | self-test |
+|---|---|---|---|
+| macOS 15 (Python and native) | 0.98 / 0.0086 | 0.79 / 0.010 | pass |
+| iOS 18.6 simulator | 0.98 / 0.0086 | 0.72 / 0.0098 | pass |
+| iOS 26.2 simulator | 3.39 / 0.021 | 3.95 / 0.026 | **fail** (max above 3.0) |
+
+- The app builds and runs with the new constants. Worst change in the driving outputs, any build, either fixture set: curvature 0.00004 1/m,
+  acceleration 0.006 m/s^2, plan distance at 10 s 0.85 m, lane-line probability 0.037.
+- **Known open issue, iOS 26.2 simulator:** as with the previous model, this build gives systematically different numbers. With this model the
+  worst outputs are always the predicted lead distance at 10 s (indices 1927, 1951, 1975: about 204 m against a reference of about 200 m), on
+  the real frames too. The cause is not known. The CI job for iOS 26 reports this without failing the workflow.
+- Core ML's float16 is about eight times further from the float32 reference than onnxruntime's float16 on the same frames (0.0086 against 0.0011).
+
+Everything below this line in this section was measured with the previous model.
 
 Previous model (v0.11.2), verified on GitHub's hosted Macs (see the Actions tab):
 
