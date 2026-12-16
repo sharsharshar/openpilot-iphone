@@ -10,8 +10,8 @@ vd = sys.argv[1]; ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path
 fr = np.load(os.path.join(ROOT, "reference", "driving_reference_fp32.npz"))["frames"][20]
 x = np.concatenate([fr[0], fr[0], fr[1], fr[1]], 0)[None].astype(np.float32)
 I = lambda p: {i.name: numpy_helper.to_array(i) for i in onnx.load(p).graph.initializer}
-nm = "model/vision_model.vision._en.stem.0.reparam_conv"
 a, b = I(os.path.join(vd, "base.onnx")), I(os.path.join(vd, "B.onnx"))
+nm = [k for k in a if "stem.0.reparam_conv.weight" in k][0][:-len(".weight")]       # the first (24-channel) conv
 w, bias, w2, b2 = a[nm + ".weight"], a[nm + ".bias"], b[nm + ".weight/folded"], b[nm + ".bias/folded"]
 xt = torch.tensor(x, dtype=torch.float64)
 truth = F.conv2d((xt - 127.5) / 63.75, torch.tensor(w, dtype=torch.float64), torch.tensor(bias, dtype=torch.float64), stride=2, padding=1)

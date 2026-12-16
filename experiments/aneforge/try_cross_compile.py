@@ -11,7 +11,7 @@ Stages: import, preflight, cross_compile_check(out, arch), af.compile(out, targe
 import json, os, subprocess, sys, time, traceback
 
 STAGE_TIMEOUT = int(os.environ.get("ANEFORGE_STAGE_TIMEOUT", "600"))
-CANDIDATES = {"stem": ("model/div", "model/gelu_2"), "full": None}
+CANDIDATES = {"stem": "derived", "full": None}      # "stem": from the image normalisation (the Div before the first Conv) to the third Gelu after it
 
 def P(*a): print("ANEFORGE", *a, flush=True)
 
@@ -22,7 +22,9 @@ def build(af_dir, onnx_path, out_dir, cand):
   import aneforge as af
   m = onnx.load(onnx_path)
   if CANDIDATES[cand] is not None:
-    a, b = CANDIDATES[cand]
+    convin = {x for n in m.graph.node if n.op_type == "Conv" for x in n.input[:1]}
+    a = [i.name for i in m.graph.input if i.name in convin][0]      # the normalised image: the cut model's input that the first Conv reads
+    b = [n for n in m.graph.node if n.op_type == "Gelu"][2].output[0]
     path = os.path.join(out_dir, f"cand_{cand}.onnx")
     onnx.utils.extract_model(onnx_path, path, [a], [b])
     m = onnx.load(path)

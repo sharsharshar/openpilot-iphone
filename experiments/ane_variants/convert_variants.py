@@ -11,6 +11,7 @@ import collections, json, os, sys, time, warnings
 warnings.filterwarnings("ignore")
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)                                  # shim_extra imports scripts/onnx2torch_shim.py (not modified)
+torch_threads = int(os.environ.get('ORT_THREADS', '2'))
 import numpy as np
 
 
@@ -25,6 +26,7 @@ def describe(spec):
 
 def convert(onnx_path, out_path, io16=False):
     import onnx, torch
+    torch.set_num_threads(torch_threads)
     import shim_extra  # (scripts/onnx2torch_shim.py + converters for Pad and rsqrt)
     from onnx2torch import convert as o2t
     import coremltools as ct
@@ -39,13 +41,9 @@ def convert(onnx_path, out_path, io16=False):
         traced = torch.jit.trace(tm, ex, check_trace=False)
     # the torch module that coremltools will convert, run in float32 against the reference for a few steps (checks the onnx2torch
     # step, the Pad / rsqrt converters and the tracing; it does NOT check coremltools' MIL program, which cannot run on Linux)
-    import verify_variants as V
-    ref = np.load(os.path.join(ROOT, "reference", "driving_reference_fp32.npz"))
-    ref = {k: ref[k] for k in ("frames", "desire", "traffic_convention", "action_t", "outputs")}
-    ref["files"] = list(ref)
-    class _R(dict):
-        files = property(lambda s: [])
-    ref = _R(ref)
+    import verify_variants as V, layout as LAYOUT
+    lay = LAYOUT.describe(onnx.load(os.path.join(os.path.dirname(onnx_path), "base.onnx")))
+    (_, ref, _), = V.load_refs()
     nsteps = 3
     stacks = V.precompute_stacks(ref["frames"][:nsteps])
     names = [n for n, _ in ins]
@@ -53,7 +51,7 @@ def convert(onnx_path, out_path, io16=False):
         with torch.no_grad():
             o = tm(*[torch.tensor(feed[n]) for n in names])
         return [t.numpy() for t in o] if isinstance(o, (tuple, list)) else [o.numpy()]
-    tcheck = V.run_variant(None, ref, stacks, nsteps, "torch-f32", predict=tpred, in_shapes={n: s for n, s in ins}, outs=[o.name for o in m.graph.output])
+    tcheck = V.run_variant(None, ref, stacks, nsteps, "torch-f32", lay, predict=tpred, in_shapes={n: s for n, s in ins}, outs=[o.name for o in m.graph.output])
     dt = np.float16 if io16 else np.float32
     t0 = time.time()
     ml = ct.convert(traced, inputs=[ct.TensorType(name=n, shape=tuple(s), dtype=dt) for n, s in ins],
@@ -76,7 +74,7 @@ def main():
     jout = a[a.index("--json") + 1] if "--json" in a else None
     a = [x for i, x in enumerate(a) if x not in ("--io16", "--json") and (i == 0 or a[i - 1] != "--json")]
     vdir, names = a[0], a[1]
-    names = sorted(f[:-5] for f in os.listdir(vdir) if f.endswith(".onnx")) if names == "all" else names.split(",")
+    names = sorted(f[:-5] for f in os.listdir(vdir) if f.endswith(".onnx") and not f.startswith("_")) if names == "all" else names.split(",")
     res = json.load(open(jout)) if jout and os.path.exists(jout) else {}
     for nm in names:
         key = nm + ("_io16" if io16 else "")

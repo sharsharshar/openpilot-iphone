@@ -17,7 +17,8 @@ tmp = os.path.join(os.path.dirname(os.path.abspath(JOUT)) if JOUT else ".", "ane
 os.environ.setdefault("ANEFORGE_CACHE_DIR", os.path.abspath(tmp))
 sys.path.insert(0, os.path.abspath(AF_DIR))
 import onnx
-from onnx import shape_inference
+import numpy as np
+from onnx import shape_inference, numpy_helper
 import aneforge as af
 from aneforge import _targets as tg
 from aneforge import onnx as afonnx
@@ -63,7 +64,7 @@ def failing_nodes(m):
     return bad
 
 FAMS = {n: getattr(tg.Family, n) for n in ("A13", "A14", "A15", "A16")}
-names = sorted(f[:-5] for f in os.listdir(VDIR) if f.endswith(".onnx")) if NAMES == "all" else NAMES.split(",")
+names = sorted(f[:-5] for f in os.listdir(VDIR) if f.endswith(".onnx") and not f.startswith("_")) if NAMES == "all" else NAMES.split(",")
 res = json.load(open(JOUT)) if JOUT and os.path.exists(JOUT) else {}
 print("ANEForge", af.__version__, "families offered:", list(FAMS))
 for nm in names:
@@ -73,7 +74,8 @@ for nm in names:
          # static scan for the node kinds that stopped the importer on the lean model (independent of which error is raised first)
          "known_blockers": {"GatherND": sum(n.op_type == "GatherND" for n in m.graph.node),
                             "Where": sum(n.op_type == "Where" for n in m.graph.node),
-                            "Concat_with_constant_operand": sum(n.op_type == "Concat" and any(x in init_names for x in n.input) for n in m.graph.node)}}
+                            "Concat_with_constant_operand": sum(n.op_type == "Concat" and any(x in init_names for x in n.input) for n in m.graph.node),
+                            "Gather_with_negative_constant_index": sum(n.op_type == "Gather" and n.input[1] in init_names and bool((numpy_helper.to_array(next(i for i in m.graph.initializer if i.name == n.input[1])) < 0).any()) for n in m.graph.node)}}
     print(nm, "known blockers:", r["known_blockers"])
     for k, o in enumerate(m.graph.output):
         mm = prune_to(m, o.name)

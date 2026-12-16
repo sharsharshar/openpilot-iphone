@@ -6,7 +6,8 @@ Runs on Linux or macOS. Needs numpy and onnx (onnxruntime only for the optional 
 It never compiles and never touches the ANE. Stages:
   1 whole-model import with aneforge.onnx_to_tensor (records the exact exception)
   2 per-node import: each ONNX node alone, fed fresh inputs, then preflight per family
-  3 cut the graph after the uint8 queue bookkeeping, import the rest, preflight it
+  3 cut the graph after the uint8 queue bookkeeping (the Div that normalises the image: found from the graph, not by name), adapt the
+    nodes the importer rejects (GatherND, Where, Concat with a constant, Gather with a negative index), import the rest, preflight it
 Writes <out_dir>/preflight.json and <out_dir>/preflight_table.md. Prints ANEFORGE-prefixed lines.
 """
 import json, os, sys, traceback, warnings
@@ -27,11 +28,15 @@ from aneforge.graph import input as af_input, Tensor
 
 def P(*a): print("ANEFORGE", *a, flush=True)
 FAMS = {"A13": tg.Family.A13, "A15": tg.Family.A15, "A16": tg.Family.A16}
-CUT_AFTER = "model/div"   # float16 [1,24,128,256], first conv input
 
 P("version", af.__version__, "platform", sys.platform)
 m = onnx.load(MODEL)
-P("model opset", [o.version for o in m.opset_import], "nodes", len(m.graph.node))
+# the cut: the output of the Div that normalises the image, i.e. the Div whose consumer is a Conv (float [1,24,128,256], the first conv's input)
+_conv_in = {x for n in m.graph.node if n.op_type == "Conv" for x in n.input[:1]}
+_divs = [n for n in m.graph.node if n.op_type == "Div" and n.output[0] in _conv_in]
+assert len(_divs) == 1, [n.name for n in _divs]
+CUT_AFTER = _divs[0].output[0]
+P("model opset", [o.version for o in m.opset_import], "nodes", len(m.graph.node), "cut after tensor", CUT_AFTER)
 res = {"aneforge_version": af.__version__, "platform": sys.platform}
 
 def verdict(rep):
@@ -160,6 +165,11 @@ def adapt(cm):
           ins2[k] = x + "_z"
       new_nodes.append(helper.make_node("Concat", ins2, list(n.output), name=n.name, axis=ax))
       log.append(f"Concat {n.name}: all-zero constant operand {shp_c} -> zeros made in-graph as x-x of a slice of a sibling tensor (exact unless that tensor holds inf/nan)")
+    elif n.op_type == "Gather" and n.input[1] in I and I[n.input[1]].ndim == 0 and int(I[n.input[1]]) < 0:
+      ax = int(next((a.i for a in n.attribute if a.name == "axis"), 0)); size = S[n.input[0]][ax % len(S[n.input[0]])]
+      add_init(n.name + "_idx", np.array(int(I[n.input[1]]) + size, np.int64))
+      new_nodes.append(helper.make_node("Gather", [n.input[0], n.name + "_idx"], list(n.output), name=n.name + "_nonneg", axis=ax))
+      log.append(f"Gather {n.name}: constant negative index {int(I[n.input[1]])} on axis of size {size} -> {int(I[n.input[1]]) + size} (exact; the importer does not normalise negative indices)")
     else:
       new_nodes.append(n)
   del g2.node[:]; g2.node.extend(new_nodes)
@@ -221,7 +231,8 @@ if REF and os.path.exists(REF[0]) and os.path.exists(REF[1]):
     full_x = ort.InferenceSession(mm.SerializeToString(), so, providers=["CPUExecutionProvider"])
     cutsess = ort.InferenceSession(CUT, so, providers=["CPUExecutionProvider"])
     outn = [o.name for o in full_x.get_outputs()]
-    state = {"state_img_q": np.zeros((2,5,6,128,256), np.uint8), "state_desire_q": np.zeros((100,1,8), np.float32), "state_feat_q": np.zeros((96,1,512), np.float32)}
+    state = {i.name: np.zeros([d.dim_value for d in i.type.tensor_type.shape.dim], np.uint8 if i.type.tensor_type.elem_type == 2 else np.float32)
+             for i in m.graph.input if i.name.startswith("state_")}                       # shapes and dtypes from the model itself
     d_full_cut, d_cut_ref, d_full_ref = [], [], []
     for t in range(steps):
       feed = {"new_img": r["frames"][t], "desire": r["desire"][t], "traffic_convention": r["traffic_convention"][t], "action_t": r["action_t"][t], **state}

@@ -4,6 +4,12 @@ name: ane-variants
 # and compare it with the float32 reference (synthetic steps and the real-footage fixture). Conversion was only
 # ever checked on Linux, where Core ML cannot execute. Hosted Macs are virtual machines with no Neural Engine,
 # so the timings are CPU numbers and say nothing about a phone.
+#
+# Model: openpilot 1.0 small model (models/driving_supercombo.onnx, output length 2580, state queues 132 / 128 rows).
+# Not yet run for this model. NAMES = the lean package ("base") and every drop-in variant (same inputs and outputs as the
+# lean package) that verified against the float32 reference with onnxruntime on Linux; A_old and A_neg are left out because
+# they are parts of A with nearly the same program. The variants that change the interface (D, ALL, ALL_noB, ALL_noB_W) cannot
+# be run by scripts/verify_coreml_mac.py and are not in the list.
 
 on:
   workflow_dispatch:
@@ -17,12 +23,12 @@ defaults:
     shell: bash
 
 env:
-  NAMES: base,A,C,E,ALL_DROPIN_noB
+  NAMES: base,A,B,C,C_W,C_qk,E,E_new,E_fold,ALL_DROPIN_noB,ALL_DROPIN,ALL_DROPIN_noB_W,ALL_DROPIN_noB_qk
 
 jobs:
   variants:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,7 +42,7 @@ jobs:
           python scripts/make_fp32.py models/driving_supercombo.onnx models/driving_supercombo_fp32.onnx
           python scripts/make_lean.py models/driving_supercombo_fp32.onnx models/variants/_lean
           python experiments/ane_variants/make_variants.py models/variants/_lean/driving_supercombo_lean_fp32.onnx models/variants "$NAMES"
-          python experiments/ane_variants/verify_variants.py models/variants "$NAMES" --json out/verify.json 2>&1 | tee out/verify_onnx.txt
+          python experiments/ane_variants/verify_variants.py models/variants "$NAMES" --real fixtures --json out/verify.json 2>&1 | tee out/verify_onnx.txt
       - name: Convert to Core ML
         run: python experiments/ane_variants/convert_variants.py models/variants "$NAMES" --json out/coreml.json 2>&1 | grep -v "passes/s\|ops/s" | tee out/convert.txt
       - name: Real-footage reference from the committed fixture
@@ -44,9 +50,12 @@ jobs:
           python - <<'PY'
           import numpy as np
           n = 40
+          out = np.fromfile("fixtures/real_outputs_f32.bin", "<f4")
+          assert out.size % n == 0
+          print("outputs per step:", out.size // n)                  # 2580 for the openpilot 1.0 model; taken from the file, not assumed
           np.savez("out/real40.npz",
                    frames=np.fromfile("fixtures/real_frames_u8.bin", np.uint8).reshape(n, 2, 6, 128, 256),
-                   outputs=np.fromfile("fixtures/real_outputs_f32.bin", "<f4").reshape(n, 2576),
+                   outputs=out.reshape(n, -1),
                    desire=np.zeros((n, 8), np.float32),
                    traffic_convention=np.tile(np.array([[1, 0]], np.float32), (n, 1, 1)),
                    action_t=np.tile(np.array([[0.2, 0.5]], np.float32), (n, 1, 1)))

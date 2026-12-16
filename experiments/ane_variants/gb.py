@@ -3,10 +3,12 @@ import copy
 import numpy as np
 import onnx
 from onnx import helper, numpy_helper, TensorProto, shape_inference
+import layout as LAYOUT
 
 
 class GB:
     def __init__(self, model):
+        self.lay = LAYOUT.describe(model)      # interface / queue layout of the lean model, derived before any rewrite
         self.m = copy.deepcopy(model)
         g = self.m.graph
         self.init = {i.name: numpy_helper.to_array(i) for i in g.initializer}

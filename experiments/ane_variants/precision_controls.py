@@ -1,6 +1,6 @@
 """Controls that say how to read the differences in verify_variants.py.
 
-Usage: python -I precision_controls.py <variants_dir> <real_reference.npz> <out.json>
+Usage: python -I precision_controls.py <variants_dir> <fixtures|real_reference.npz> <out.json>
 
 1. ulp_stem / ulp_all: the lean model with the stem conv's (or every) weight and bias multiplied by (1 + u * 2^-24), u uniform in
    [-1, 1]: a different but equally valid float32 rounding of the same network. Its drift from the reference over 600 recurrent
@@ -15,17 +15,11 @@ import numpy as np, onnx
 from onnx import numpy_helper
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-import verify_variants as V
+import verify_variants as V, layout as LAYOUT
 
-vdir, realp, jout = sys.argv[1], sys.argv[2], sys.argv[3]
-ROOT = os.path.dirname(os.path.dirname(HERE))
-syn = np.load(os.path.join(ROOT, "reference", "driving_reference_fp32.npz")); syn = {k: syn[k] for k in syn.files}
-
-class D(dict):
-    files = property(lambda s: list(s.keys()))
-syn = D(syn)
-rr = np.load(realp); rr = D({k: rr[k] for k in ("frames", "desire", "traffic_convention", "action_t", "outputs")})
-data = [("synthetic", syn, V.precompute_stacks(syn["frames"])), ("real", rr, V.precompute_stacks(rr["frames"]))]
+vdir, realp, jout = sys.argv[1], sys.argv[2], sys.argv[3]          # realp: "fixtures" or a real-reference npz
+lay = LAYOUT.describe(onnx.load(os.path.join(vdir, "base.onnx")))
+data = V.load_refs(realp)
 rng = np.random.default_rng(int(os.environ.get("SEED", "0")))      # SEED=1 JOBS=ulp_stem,ulp_all repeats the ulp controls with other noise
 
 def transform(src, fn):
@@ -46,7 +40,8 @@ def ulp(sel):
 def fp16(name, a):
     return a.astype(np.float16).astype(np.float32) if a.size > 1 else a
 
-jobs = [("ulp_stem", "base", ulp(lambda n: "stem.0.reparam_conv" in n)), ("ulp_all", "base", ulp(lambda n: True)),
+STEM = [i.name for i in onnx.load(os.path.join(vdir, "base.onnx")).graph.initializer if "stem.0.reparam_conv.weight" in i.name][0][:-len(".weight")]
+jobs = [("ulp_stem", "base", ulp(lambda n: n.startswith(STEM))), ("ulp_all", "base", ulp(lambda n: True)),
         ("fp16w_B", "B", fp16), ("fp16w_E_fold", "E_fold", fp16), ("fp16w_ALL_DROPIN_noB", "ALL_DROPIN_noB", fp16), ("fp16w_ALL_DROPIN", "ALL_DROPIN", fp16)]
 res = {}
 if os.environ.get("JOBS"):
@@ -55,6 +50,6 @@ for label, src, fn in jobs:
     p = os.path.join(vdir, f"_ctl_{label}.onnx")
     onnx.save(transform(os.path.join(vdir, src + ".onnx"), fn), p)
     print(label, flush=True)
-    res[label] = {k: V.run_variant(p, ref, st, len(ref["outputs"]), k) for k, ref, st in data}
+    res[label] = {k: V.run_variant(p, ref, st, len(ref["outputs"]), k, lay) for k, ref, st in data}
     os.remove(p)
     json.dump(res, open(jout, "w"), indent=1)
