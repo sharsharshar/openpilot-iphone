@@ -1,6 +1,6 @@
 """Fills the gaps onnx2torch 1.5.15 has for opset-20 models: Gelu (missing entirely), newer
 versions of Cast/Identity/Reshape (unchanged semantics, so aliased), and Reduce* v18+
-(axes moved from an attribute to an input)."""
+(axes moved from an attribute to an input), and Split v18 (num_outputs instead of a split input)."""
 import torch
 from torch import nn
 from onnx2torch.node_converters.registry import _CONVERTER_REGISTRY as REG, add_converter, OperationDescription
@@ -56,3 +56,23 @@ class Reshape(nn.Module, OnnxToTorchModule):
 def _reshape(node, graph):
     return OperationConverterResult(torch_module=Reshape(bool(node.attributes.get("allowzero", 0))),
                                     onnx_mapping=onnx_mapping_from_node(node))
+
+class Split18(nn.Module, OnnxToTorchModule):
+    """Split v18 with `num_outputs` and no `split` input (the form the openpilot 1.0 model uses): equal parts along `axis`.
+    Per the ONNX spec, when the length is not divisible the last part is smaller (chunk = ceil(len / num_outputs));
+    for this model every Split divides exactly, which forward() asserts so a different model cannot silently go wrong."""
+    def __init__(self, axis, num_outputs):
+        super().__init__(); self.axis, self.num_outputs = axis, num_outputs
+    def forward(self, x):
+        n = x.shape[self.axis]
+        assert n % self.num_outputs == 0, (n, self.num_outputs)
+        return torch.split(x, n // self.num_outputs, dim=self.axis)
+
+@add_converter(operation_type="Split", version=18)
+def _split18(node, graph):
+    if len(node.input_values) > 1 and node.input_values[1]:
+        raise NotImplementedError("Split v18 with a `split` input is not supported by the shim")
+    num_outputs = node.attributes.get("num_outputs")
+    assert num_outputs is not None and num_outputs == len(node.output_values), (num_outputs, len(node.output_values))
+    return OperationConverterResult(torch_module=Split18(node.attributes.get("axis", 0), num_outputs),
+                                    onnx_mapping=OnnxMapping(inputs=(node.input_values[0],), outputs=node.output_values))

@@ -8,7 +8,7 @@ struct FixtureSet {
     let framesName: String
     let outputsName: String
     let desireStep: Int?      // step at which the reference run pulsed desire[Fixtures.desireIndex], if any
-    let vEgo: Float           // m/s, used only to turn the plan into curvature / acceleration
+    let vEgo: Float           // m/s, used only to turn the model's action output into curvature (divided by max(2.5, v)^2) and the stop flag
 
     /// Synthetic frames. Checks the plumbing: a dropped feature queue only shows up after step 8, and a
     /// dropped desire queue only after the desire pulse at step 20.
@@ -25,7 +25,7 @@ struct Fixtures {
     static let steps = 40
     static let desireIndex = 3
     let frames: Data          // steps x [2,6,128,256] uint8
-    let expected: [Float]     // steps x 2576 float32
+    let expected: [Float]     // steps x 2580 float32
 
     static func load(_ set: FixtureSet = .synthetic) throws -> Fixtures {
         guard let fu = Bundle.main.url(forResource: set.framesName, withExtension: "bin"),

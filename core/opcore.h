@@ -15,7 +15,7 @@ extern "C" {
 #define OP_IMG_H 128
 #define OP_IMG_W 256
 #define OP_IMG_LEN (OP_IMG_C * OP_IMG_H * OP_IMG_W)
-#define OP_OUT_LEN 2576
+#define OP_OUT_LEN 2580   /* openpilot 1.0 small model; layout in opcore.c (OFF_* constants) */
 #define OP_IDX_N 33
 #define OP_NUM_LANE_LINES 4
 #define OP_NUM_ROAD_EDGES 2
@@ -44,7 +44,10 @@ typedef struct {
   float lead_x, lead_y, lead_v;            /* first lead at t=0 */
 } op_result_t;
 
-/* Parse the raw 2576-float model output. prev may be NULL on the first call. */
+/* Parse the raw 2580-float model output. prev may be NULL on the first call.
+   desired_curvature / desired_accel / should_stop follow modeld.py get_action_from_model's `action` branch (the 1.0 small
+   model has an `action` output); lat_action_t and long_action_t are used only by the plan branch of that function, which
+   this model does not take, so they are accepted and ignored. v_ego in m/s (negative is treated as 0). */
 void op_parse_outputs(const float *outputs, float v_ego, float lat_action_t, float long_action_t,
                       const op_result_t *prev, op_result_t *out);
 

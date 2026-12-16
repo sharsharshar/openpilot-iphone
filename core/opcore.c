@@ -128,21 +128,21 @@ static float op_sigmoid(float x) {
   return (float)(1.0 / (1.0 + exp(e)));
 }
 
-static double interp1(double x, const float *xp, const float *fp, int n) { /* numpy.interp semantics */
-  if (x <= xp[0]) return fp[0];
-  if (x >= xp[n - 1]) return fp[n - 1];
-  int i = 0;
-  while (i < n - 2 && x >= xp[i + 1]) i++;
-  double x0 = xp[i], x1 = xp[i + 1];
-  return fp[i] + (fp[i + 1] - fp[i]) * (x - x0) / (x1 - x0);
-}
+/* Output layout of the openpilot 1.0 small model ("outputs" [1][2580]); these are the `output_slices` stored in the
+   model's ONNX metadata. Only what the parser reads is named. Each mdn block holds the means first, then the stds. */
+#define OFF_LANE_LINES      0     /* 0:528     4 lines x 33 x (y, z): 264 means, then 264 stds */
+#define OFF_LANE_LINES_PROB 528   /* 528:536   4 x (logit of "not present", logit of "present") */
+#define OFF_ROAD_EDGES      536   /* 536:800   2 edges x 33 x (y, z): 132 means, then 132 stds */
+#define OFF_PLAN            917   /* 917:1907  33 x 15 means (pos, vel, acc, euler, rate), then 33 x 15 stds */
+#define OFF_LEAD            1907  /* 1907:2051 144 = 2 x 72; the first 72 are the 3 hypotheses x 6 t x (x, y, v, a) means */
+#define OFF_LEAD_PROB       2051  /* 2051:2054 3 logits (now, +2 s, +4 s) */
+#define OFF_ACTION          2062  /* 2062:2066 action[0] = curvature numerator, action[1] = acceleration (m/s^2); [2], [3] unused by modeld */
 
 #define DT_MDL 0.05
 #define LONG_SMOOTH_SECONDS 0.3
 #define LAT_SMOOTH_SECONDS 0.0
 #define MIN_LAT_CONTROL_SPEED 0.3
-#define MIN_SPEED 1.0
-#define MIN_STABLE_DELAY 0.3
+#define MIN_ACTION_SPEED 2.5   /* modeld.py: desired_curvature = action[0,0] / max(2.5, v_ego)**2 */
 
 static double smooth_value(double val, double prev, double tau) {
   double alpha = tau > 0.0 ? 1.0 - exp(-DT_MDL / tau) : 1.0;
@@ -151,58 +151,47 @@ static double smooth_value(double val, double prev, double tau) {
 
 void op_parse_outputs(const float *o, float v_ego_in, float lat_t_in, float long_t_in,
                       const op_result_t *prev, op_result_t *out) {
+  /* The model has an `action` output, so modeld's get_action_from_model takes its `action` branch and the action times
+     (which only the plan branch uses) are not needed here; they stay in the signature, the model still takes them as input. */
+  (void)lat_t_in; (void)long_t_in;
   /* Copy prev first so that out == prev works. */
   const float prev_curv = prev ? prev->desired_curvature : 0.0f;
   const float prev_acc = prev ? prev->desired_accel : 0.0f;
 
-  /* blocks (mean = first half of each mdn block): plan 1576 (33x15), lane_lines 117, road_edges 653,
-     lead 917 (3 hyp x 6 t x 4: x,y,v,a), lane_lines_prob 645 (8: odd entries are the probs), lead_prob 1061 */
-  const float *plan = o + 1576;
-  float f_vs[OP_IDX_N], f_yaws[OP_IDX_N];
+  const float *plan = o + OFF_PLAN;
   for (int i = 0; i < OP_IDX_N; i++) {
     for (int k = 0; k < 3; k++) {
       out->plan_pos[i][k] = plan[i*15 + k];
       out->plan_vel[i][k] = plan[i*15 + 3 + k];
     }
-    f_vs[i] = plan[i*15 + 3]; f_yaws[i] = plan[i*15 + 11];
   }
   for (int l = 0; l < OP_NUM_LANE_LINES; l++) {
     for (int i = 0; i < OP_IDX_N; i++) {
-      out->lane_lines[l][i][0] = o[117 + (l*OP_IDX_N + i)*2];
-      out->lane_lines[l][i][1] = o[117 + (l*OP_IDX_N + i)*2 + 1];
+      out->lane_lines[l][i][0] = o[OFF_LANE_LINES + (l*OP_IDX_N + i)*2];
+      out->lane_lines[l][i][1] = o[OFF_LANE_LINES + (l*OP_IDX_N + i)*2 + 1];
     }
-    out->lane_line_probs[l] = op_sigmoid(o[645 + 2*l + 1]);
+    out->lane_line_probs[l] = op_sigmoid(o[OFF_LANE_LINES_PROB + 2*l + 1]);
   }
   for (int e = 0; e < OP_NUM_ROAD_EDGES; e++)
     for (int i = 0; i < OP_IDX_N; i++) {
-      out->road_edges[e][i][0] = o[653 + (e*OP_IDX_N + i)*2];
-      out->road_edges[e][i][1] = o[653 + (e*OP_IDX_N + i)*2 + 1];
+      out->road_edges[e][i][0] = o[OFF_ROAD_EDGES + (e*OP_IDX_N + i)*2];
+      out->road_edges[e][i][1] = o[OFF_ROAD_EDGES + (e*OP_IDX_N + i)*2 + 1];
     }
-  out->lead_prob = op_sigmoid(o[1061]);
-  out->lead_x = o[917]; out->lead_y = o[918]; out->lead_v = o[919];
+  out->lead_prob = op_sigmoid(o[OFF_LEAD_PROB]);
+  out->lead_x = o[OFF_LEAD]; out->lead_y = o[OFF_LEAD + 1]; out->lead_v = o[OFF_LEAD + 2];
 
-  /* modeld.py get_action_from_model (plan branch) */
+  /* modeld.py get_action_from_model, `action` branch:
+       desired_accel = action[0,1]; desired_curvature = action[0,0] / max(2.5, v_ego)**2
+       stop = should_stop(v_ego, desired_accel)                       (v_ego < 0.3 and a < 0.1, on the unsmoothed value)
+       desired_accel smoothed with tau 0.3 s against the previous action
+       desired_curvature smoothed with tau 0.0 s (= unsmoothed) above 0.3 m/s, else the previous curvature held */
   double v_ego = v_ego_in > 0.0f ? (double)v_ego_in : 0.0;   /* modeld: v_ego = max(vEgo, 0) */
-  double lat_t = lat_t_in, long_t = long_t_in;
-  double v_now = f_vs[0], a_now = plan[6];
-  double v_target;
-  if (long_t < MIN_STABLE_DELAY)
-    v_target = v_now + (long_t / MIN_STABLE_DELAY) * (interp1(MIN_STABLE_DELAY, OP_T_IDXS, f_vs, OP_IDX_N) - v_now);
-  else
-    v_target = interp1(long_t, OP_T_IDXS, f_vs, OP_IDX_N);
-  double a_target = 2.0 * (v_target - v_now) / long_t - a_now;
+  double a_raw = o[OFF_ACTION + 1];
+  double vc = v_ego > MIN_ACTION_SPEED ? v_ego : MIN_ACTION_SPEED;
+  double curv = (double)o[OFF_ACTION] / (vc * vc);
 
-  double psi_target;
-  if (lat_t < MIN_STABLE_DELAY)
-    psi_target = (lat_t / MIN_STABLE_DELAY) * interp1(MIN_STABLE_DELAY, OP_T_IDXS, f_yaws, OP_IDX_N);
-  else
-    psi_target = interp1(lat_t, OP_T_IDXS, f_yaws, OP_IDX_N);
-  double vc = v_ego > MIN_SPEED ? v_ego : MIN_SPEED;
-  double psi_rate = plan[14];
-  double curv = 2.0 * (psi_target / (vc * lat_t)) - psi_rate / vc;
-
-  int stop = (v_ego < 0.3 && a_target < 0.1) ? 1 : 0;
-  double acc = smooth_value(a_target, prev_acc, LONG_SMOOTH_SECONDS);
+  int stop = (v_ego < 0.3 && a_raw < 0.1) ? 1 : 0;
+  double acc = smooth_value(a_raw, prev_acc, LONG_SMOOTH_SECONDS);
   if (v_ego > MIN_LAT_CONTROL_SPEED) curv = smooth_value(curv, prev_curv, LAT_SMOOTH_SECONDS);
   else curv = prev_curv;
   out->desired_curvature = (float)curv;

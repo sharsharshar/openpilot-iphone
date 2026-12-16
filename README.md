@@ -2,8 +2,33 @@
 
 A small iOS app that runs comma.ai's openpilot driving model (converted to Core ML) on an iPhone.
 It feeds camera frames through a C port of the preprocessing (`core/opcore.c`), runs the model
-with its recurrent state carried from step to step, parses the 2576 outputs, and draws a top-down
+with its recurrent state carried from step to step, parses the 2580 outputs, and draws a top-down
 view of the predicted path, lane lines and road edges, with timing numbers.
+
+The model is the openpilot 1.0 small driving model ("Scarab"). The port was migrated to it from the v0.11.2 small model on
+2026-12-16.
+
+## The model
+
+`models/driving_supercombo.onnx`: openpilot commit `64dce15d2592b306701995c1ab32ed09e2802be0` (2026-12-14, "Scarab Model
+(model rename) (#39636)"), sha256 `586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c`, 69,699,274 bytes. Its
+graph, weights, inputs, outputs and metadata are identical to the file tag `v1.0` ships (`c162fdc`, LFS oid `962396e7...`,
+69,699,272 bytes; the two files differ only in serialisation). 440 nodes, float16 weights. Inputs: `new_img` u8 [2,6,128,256],
+`desire` [8], `traffic_convention` [1,2], `action_t` [1,2], `state_img_q` u8 [2,5,6,128,256], `state_desire_q` [132,1,8],
+`state_feat_q` [128,1,512]. Output `outputs` [1,2580] plus the three `next_state_*`. The output layout (ONNX metadata
+`output_slices`; `core/opcore.c` names the offsets it reads): lane_lines 0:528, lane_lines_prob 528:536, road_edges 536:800,
+meta 800:855, desire_pred 855:887, pose 887:899, wide_from_device_euler 899:905, road_transform 905:917, plan 917:1907,
+lead 1907:2051, lead_prob 2051:2054, desire_state 2054:2062, **action 2062:2066**, hidden_state 2066:2578, pad 2578:2580.
+
+The previous model (openpilot `64f9b47`, shipped in v0.11.2, sha256 `65a08adc31d5c456219687d99b7bf5e44d61dae2d49ea67850e76105c7248cce`,
+output length 2576, queues 100 / 96) is in this repository's git history at commit 771449a and earlier.
+
+Driving outputs: this model has an `action` output, so openpilot 1.0's `modeld.get_action_from_model` takes its `action` branch.
+`core/opcore.c` does the same: acceleration is `action[1]`, curvature is `action[0] / max(2.5, v_ego)^2`, `should_stop` is
+`v_ego < 0.3 and accel < 0.1` on the unsmoothed acceleration, acceleration is smoothed with a 0.3 s filter, curvature is not smoothed
+above 0.3 m/s and held below it. The plan is still parsed (for the plot); it no longer feeds curvature or acceleration, and the action
+times (`action_t`) are only a model input now. The upstream sources the tests compare against are in `core/tests/oracle/upstream/`
+(openpilot v1.0; `compile_warp.py` from tinygrad at the commit v1.0 pins).
 
 ## Layout
 
@@ -14,7 +39,25 @@ view of the predicted path, lane lines and road edges, with timing numbers.
 
 ## Status
 
-Verified on GitHub's hosted Macs (see the Actions tab):
+**With the openpilot 1.0 model (current).** Checked on Linux (onnxruntime 1.32, torch 2.15, coremltools 9.0, numpy 2.5):
+
+- float16 versus float32 onnxruntime on the 40 reference steps: max abs difference 0.168, mean 0.0011 (previous model: 0.351 / 0.0032).
+  On the real-frame fixture: 0.116 / 0.00094.
+- The lean model (frame queue removed, see below) is bit-identical to the original float32 model over all 40 steps, including the first
+  steps with a zero-filled history (max abs difference 0.0); the check fails as it should (41.9) if the wrong frame is selected.
+- The torch module that coremltools converts, rebuilt from the ONNX graph by onnx2torch, matches onnxruntime float32 on the 40 steps:
+  max abs difference 1.5e-4, mean 1.4e-6 (previous model: 5.4e-4 max).
+- The Core ML package converts and saves (lean, float16 compute, inputs float32, outputs float16, `img_stack` [1,24,128,256]). Core ML cannot
+  predict on Linux, so the package has **not been run**.
+- `core/run_tests.sh` passes: the C output parser (including curvature and acceleration from the `action` slice) matches the Python oracle built
+  on the v1.0 upstream sources to 1.5e-7 relative; mutation checks (a changed offset or constant in `opcore.c`) fail the comparison.
+
+**Not yet run with the 1.0 model** (needs the macOS CI): Core ML prediction on a Mac, the app build, and the app's self-test in the simulators.
+The self-test's pass limits are unchanged (mean abs difference < 0.05, max < 3.0 against the float32 fixtures); whether Core ML's float16 stays
+inside them for this model is not known. Everything below this line in this section was measured with the previous model and does not apply to
+the current one until the CI has run again.
+
+Previous model (v0.11.2), verified on GitHub's hosted Macs (see the Actions tab):
 
 - The Core ML package matches the reference outputs on macOS 15 (40 steps, worst difference 2.39, mean 0.017).
 - The app builds with Xcode 16.4 and runs in an iPhone simulator. On iOS 18.6 the self-test passes and the
@@ -29,7 +72,7 @@ Verified on GitHub's hosted Macs (see the Actions tab):
   curvature 0.0001 1/m, acceleration 0.04 m/s^2, plan distance at 10 s 1.4 m. Core ML's float16 is still about
   ten times further from the reference than onnxruntime's float16 on the same frames (0.001).
 
-Not verified anywhere yet: a real iPhone, the camera path (frame rate, intrinsics, orientation), the warp on
+Not verified anywhere yet, with either model: a real iPhone, the camera path (frame rate, intrinsics, orientation), the warp on
 real camera frames, and anything on the Neural Engine or GPU.
 
 ## Lean model
@@ -41,12 +84,16 @@ that from the graph's constants and removes the queue by ONNX surgery: the model
 float32 (raw 0..255; the cast and the normalisation stay inside the model, which is exact because the values are integers)
 and carries only `state_desire_q` and `state_feat_q`. The history lives in C (`op_hist_*` in `core/opcore.c`, caller-owned
 memory, uint8, ring buffer) and is filled into the model's input array each step. `coreml/driving_supercombo.mlpackage` is now
-the lean package (same name); it has not been run anywhere yet (Core ML runs only on a Mac).
+the lean package (same name); the 1.0 version of it has not been run anywhere yet (Core ML runs only on a Mac).
+`make_lean.py` finds the frame selection in the graph itself (the queue update, the per-camera gather / slice with start, end and
+step, the reshape, the concat, the cast and the mean / std) and asserts each constant instead of assuming it; for the 1.0 model it
+derives the same frames 0 and 4 of 5 and the same cameras and channel order as for v0.11.2.
 
-Equivalence, measured on Linux (`scripts/verify_lean.py`, onnxruntime float32, 40 reference steps including the first
+Equivalence, measured on Linux with the 1.0 model (`scripts/verify_lean.py`, onnxruntime float32, 40 reference steps including the first
 steps with a zero-filled history): max abs difference to `reference/driving_reference_fp32.npz` is 0.0 (bit-identical), also
-against the original model run side by side; the C history reproduces the numpy history bitwise (`core/tests`). Wrong frame
-selection (frame 1 instead of 0) gives a difference of 20.7, so the check has teeth.
+against the original model run side by side; the float16 lean model equals the float16 original too; the C history reproduces the numpy
+history bitwise (`core/tests`). Wrong frame selection (`verify_lean.py --wrong-frame`: frame 1 instead of 0) gives a difference of 41.9,
+so the check has teeth.
 
 Bytes per frame in the app (not counting what Core ML does internally): before, 1,572,864 B copied into `new_img`, 7,864,320 B
 written converting `next_state_img_q` float16 to float32 (3,932,160 B read), and Core ML took a 7,864,320 B `state_img_q` input:
@@ -56,6 +103,10 @@ Per-stage timings (`build_ms`, `predict_ms`, `carry_ms`, `parse_ms`, and `warp_m
 `SELFTEST step` and `LIVE frames` lines.
 
 ## Experiments
+
+Everything under `experiments/` except `experiments/openpilot_1_0/` was measured on the v0.11.2 model, and its scripts expect that
+model (2576 outputs, the old slice layout, state queues 100 / 96, node names such as `model/sub`). They do not match
+`models/driving_supercombo.onnx` any more. The old model is in the git history (commit 771449a and earlier); their numbers stand for that model only.
 
 - `experiments/ane_probe/`: drives the Neural Engine through Apple's private classes, bypassing Core ML. Also built
   into the app ("Run ANE probe" button, or the `-aneprobe` launch flag). Results so far: on a GitHub Mac (a virtual
@@ -93,9 +144,8 @@ Per-stage timings (`build_ms`, `predict_ms`, `carry_ms`, `parse_ms`, and `warp_m
 - `experiments/calibration/`: openpilot's own calibration estimator (a port of `calibrationd`) replayed on the six
   clips from zero and from wrong starting angles. It gets to within about 0.05 to 0.3 degrees of the device's
   logged calibration after 5 s of valid driving; one night clip does not recover from a negative yaw start.
-- `experiments/openpilot_1_0/`: what openpilot 1.0 (2026-12-15) changed relative to this port. The small model
-  here is the v0.11.2 one; 1.0 ships a different small model (440 nodes, output length 2580, a new `action`
-  output, longer state queues), so the constants, fixtures and conversion scripts here do not fit it yet.
+- `experiments/openpilot_1_0/`: what openpilot 1.0 (2026-12-15) changed relative to this port, written before the port was
+  migrated (its "out of date" list describes the v0.11.2 state; the migration is described under "The model" above).
 - `experiments/coyote/`: notes on the coyote / mil_spec projects, which drive the Neural Engine on Macs through
   private interfaces. Source read only; nothing run.
 - `experiments/ane_variants/`: graph rewrites of the small model aimed at the Neural Engine, each checked against

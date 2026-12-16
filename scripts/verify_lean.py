@@ -1,6 +1,8 @@
 """Prove on Linux that the lean model (frame queue removed, see make_lean.py) is the same model.
 
-Usage: python -I verify_lean.py [lean_fp32.onnx] [reference.npz]
+Usage: python -I verify_lean.py [lean_fp32.onnx] [reference.npz] [--wrong-frame]
+  --wrong-frame  teeth check: deliberately select frame 1 instead of frame 0 as the "4 steps ago" image; passes only if
+                 the result is far from the reference (> 1.0), proving the normal check can fail.
 
 Keeps a 5-frame history per camera in plain numpy exactly as the app does (core/opcore.c op_hist_*), builds
 img_stack each step, runs the lean float32 model with onnxruntime carrying only state_desire_q / state_feat_q,
@@ -14,28 +16,34 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 
 class NumpyHistory:
     """The last 5 model images per camera (uint8, zeros until filled). Frame layout [2 cams][6][128][256]."""
-    def __init__(self):
+    def __init__(self, old_frame=0):
+        self.old_frame = old_frame   # which of the 5 kept frames is the "4 steps ago" one (0 = oldest). Only the teeth check changes it.
         self.q = np.zeros((5, 2, 6, 128, 256), np.uint8)
     def push(self, frame):
         self.q = np.concatenate([self.q[1:], np.asarray(frame, np.uint8)[None]], axis=0)
     def stack(self):
         """[1, 24, 128, 256] float32: cam0 (frame 4 steps ago, newest), cam1 (same). Raw 0..255 values."""
-        parts = [self.q[k, c] for c in (0, 1) for k in (0, 4)]
+        parts = [self.q[k, c] for c in (0, 1) for k in (self.old_frame, 4)]
         return np.concatenate(parts, axis=0)[None].astype(np.float32)
 
 def main():
     import onnxruntime as ort
-    lean = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "models", "driving_supercombo_lean_fp32.onnx")
-    refp = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "reference", "driving_reference_fp32.npz")
+    wrong = "--wrong-frame" in sys.argv
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    lean = args[0] if len(args) > 0 else os.path.join(ROOT, "models", "driving_supercombo_lean_fp32.onnx")
+    refp = args[1] if len(args) > 1 else os.path.join(ROOT, "reference", "driving_reference_fp32.npz")
     ref = np.load(refp)
     sess = ort.InferenceSession(lean, providers=["CPUExecutionProvider"])
     print("lean inputs:", [(i.name, i.shape) for i in sess.get_inputs()])
     outs = [o.name for o in sess.get_outputs()]; print("lean outputs:", outs)
     full = os.path.join(ROOT, "models", "driving_supercombo_fp32.onnx")
     fsess = ort.InferenceSession(full, providers=["CPUExecutionProvider"]) if os.path.exists(full) else None
-    hist = NumpyHistory()
-    st = {"state_desire_q": np.zeros((100, 1, 8), np.float32), "state_feat_q": np.zeros((96, 1, 512), np.float32)}
-    fst = {"state_img_q": np.zeros((2, 5, 6, 128, 256), np.uint8), **{k: v.copy() for k, v in st.items()}}
+    hist = NumpyHistory(old_frame=1 if wrong else 0)
+    # state shapes come from the models themselves (they differ between openpilot releases)
+    st = {i.name: np.zeros(i.shape, np.float32) for i in sess.get_inputs() if i.name.startswith("state_")}
+    fst = ({i.name: np.zeros(i.shape, np.uint8 if "uint8" in i.type else np.float32) for i in fsess.get_inputs() if i.name.startswith("state_")}
+           if fsess is not None else {})
+    print("state inputs:", {k: v.shape for k, v in st.items()})
     diffs, bitdiffs = [], []
     for t in range(len(ref["frames"])):
         hist.push(ref["frames"][t])
@@ -56,7 +64,12 @@ def main():
     print(f"overall max abs diff vs reference: {d.max():.3e}  (limit 1e-4)")
     if bitdiffs:
         print(f"lean vs original fp32 model run side by side: max abs diff {max(bitdiffs):.3e}")
-    ok = d.max() < 1e-4
+    if wrong:
+        ok = d.max() > 1.0
+        print(f"teeth check (frame 1 instead of 0): max abs diff {d.max():.3f}, must be > 1.0")
+        print("VERIFY_LEAN_TEETH", "PASS" if ok else "FAIL")
+        sys.exit(0 if ok else 1)
+    ok = d.max() < 1e-4 and (not bitdiffs or max(bitdiffs) == 0.0)
     print("VERIFY_LEAN", "PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
 

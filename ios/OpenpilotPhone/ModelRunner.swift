@@ -11,7 +11,9 @@ enum Dims {
     static let histLen = 5                          // images kept per camera by the frame history
     static let histBytes = histLen * inputLen       // uint8 storage of the whole history
     static let stackLen = 2 * 2 * imgLen            // img_stack [1,24,128,256]: per camera, image 4 steps ago + newest
-    static let outLen = 2576
+    static let outLen = 2580                        // openpilot 1.0 small model output vector
+    static let stateDesireRows = 132                // state_desire_q [132,1,8]
+    static let stateFeatRows = 128                  // state_feat_q [128,1,512]
     static let idxN = 33
 }
 
@@ -205,8 +207,8 @@ final class ModelRunner {
     private let stateDesire: MLMultiArray
     private let stateFeat: MLMultiArray
 
-    private static let stateDesireCount = 100 * 1 * 8
-    private static let stateFeatCount = 96 * 1 * 512
+    private static let stateDesireCount = Dims.stateDesireRows * 1 * 8
+    private static let stateFeatCount = Dims.stateFeatRows * 1 * 512
 
     init(computeUnits: MLComputeUnits) throws {
         guard let url = Bundle.main.url(forResource: "driving_supercombo", withExtension: "mlmodelc") else {
@@ -221,8 +223,8 @@ final class ModelRunner {
         desire = try MultiArrayUtil.makeZeroFloat32(shape: [8])
         trafficConvention = try MultiArrayUtil.makeZeroFloat32(shape: [1, 2])
         actionT = try MultiArrayUtil.makeZeroFloat32(shape: [1, 2])
-        stateDesire = try MultiArrayUtil.makeZeroFloat32(shape: [100, 1, 8])
-        stateFeat = try MultiArrayUtil.makeZeroFloat32(shape: [96, 1, 512])
+        stateDesire = try MultiArrayUtil.makeZeroFloat32(shape: [Dims.stateDesireRows, 1, 8])
+        stateFeat = try MultiArrayUtil.makeZeroFloat32(shape: [Dims.stateFeatRows, 1, 512])
 
         // Constants for the prototype: traffic_convention = [1,0], action_t = [0.2,0.5], desire = 0.
         let tc = trafficConvention.dataPointer.assumingMemoryBound(to: Float.self)
@@ -240,7 +242,7 @@ final class ModelRunner {
 
     /// One model step. `push` is called first and must append this step's images to the history it is given
     /// (Dims.inputLen values, layout [2][6][128][256], 0..255). The runner then builds img_stack straight into the
-    /// model's input array. Returns the 2576 outputs and, in milliseconds on a monotonic clock: `ms`, the prediction
+    /// model's input array. Returns the 2580 outputs and, in milliseconds on a monotonic clock: `ms`, the prediction
     /// call only; `buildMs`, history push + img_stack + input arrays; `carryMs`, reading outputs and carrying state.
     /// `desireIndex`, when set, pulses that entry of the 8-long desire input to 1 for this step only.
     func step(desireIndex: Int? = nil, push: (FrameHistory) -> Void) throws

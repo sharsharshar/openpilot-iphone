@@ -1,7 +1,7 @@
 /* Test driver: reads binary inputs written by run_tests.py, calls opcore, writes binary results.
    Usage:
      test_driver matrix  in.bin out.bin            in: N x (9 f32 K, 3 f32 rpy, 1 i32 big)  out: N x 9 f32
-     test_driver parse   rows.bin params.bin out.bin   rows: N x 2576 f32; params: N x 3 f32 (v_ego, lat_t, long_t)
+     test_driver parse   rows.bin params.bin out.bin   rows: N x OP_OUT_LEN (2580) f32; params: N x 3 f32 (v_ego, lat_t, long_t)
                                                        out: N x RESULT_FLOATS f32 (prev carried between rows)
      test_driver hist    frames_u8.bin u8|f32 out.bin reset_at   frame history -> img_stack per step
      test_driver warp    frame.bin w h stride m.bin out.bin   NV12, y plane stride==uv stride (uv at stride*y_height)

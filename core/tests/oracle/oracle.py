@@ -1,65 +1,68 @@
 """Pure numpy/tinygrad oracle for opcore. Functions are copied from upstream, file named in each comment.
 openpilot: https://github.com/commaai/openpilot (MIT). tinygrad: https://github.com/tinygrad/tinygrad (MIT)."""
+import ast, importlib.util, os, sys, types
 import numpy as np
 from oracle_parser import Parser
 from upstream_constants import ModelConstants, Plan
 
-DT_MDL = 0.05                       # openpilot/common/realtime.py
-LONG_SMOOTH_SECONDS = 0.3           # openpilot/selfdrive/modeld/modeld.py
-LAT_SMOOTH_SECONDS = 0.0            # same
-MIN_LAT_CONTROL_SPEED = 0.3         # same
-MIN_SPEED = 1.0                     # selfdrive/controls/lib/drive_helpers.py
-MIN_STABLE_DELAY = 0.3
+HERE = os.path.dirname(os.path.abspath(__file__))
+UP = os.path.join(HERE, "upstream")
 
-# output layout given by the task (start, end)
-SLICES = dict(meta=(0, 55), desire_pred=(55, 87), pose=(87, 99), wide_from_device_euler=(99, 105),
-              road_transform=(105, 117), lane_lines=(117, 645), lane_lines_prob=(645, 653),
-              road_edges=(653, 917), lead=(917, 1061), lead_prob=(1061, 1064), hidden_state=(1064, 1576),
-              plan=(1576, 2566), desire_state=(2566, 2574))
-
-# ---- drive_helpers.py (verbatim logic) ----
-def should_stop(v_ego, a_target): return bool(v_ego < 0.3 and a_target < 0.1)
-def smooth_value(val, prev_val, tau, dt=DT_MDL):
-  alpha = 1 - np.exp(-dt/tau) if tau > 0 else 1
-  return alpha * val + (1 - alpha) * prev_val
-def get_accel_from_plan(speeds, accels, t_idxs, action_t=DT_MDL):
-  if len(speeds) == len(t_idxs):
-    v_now = speeds[0]; a_now = accels[0]
-    if action_t < MIN_STABLE_DELAY:
-      v_target = v_now + (action_t / MIN_STABLE_DELAY) * (np.interp(MIN_STABLE_DELAY, t_idxs, speeds) - v_now)
-    else:
-      v_target = np.interp(action_t, t_idxs, speeds)
-    a_target = 2 * (v_target - v_now) / (action_t) - a_now
-  else:
-    a_target = 0.0
-  return a_target
-def curv_from_psis(psi_target, psi_rate, vego, action_t):
-  vego = np.clip(vego, MIN_SPEED, np.inf)
-  return 2*(psi_target / (vego * action_t)) - psi_rate / vego
-def get_curvature_from_plan(yaws, yaw_rates, t_idxs, vego, action_t):
-  if action_t < MIN_STABLE_DELAY:
-    psi_target = (action_t / MIN_STABLE_DELAY) * np.interp(MIN_STABLE_DELAY, t_idxs, yaws)
-  else:
-    psi_target = np.interp(action_t, t_idxs, yaws)
-  return curv_from_psis(psi_target, yaw_rates[0], vego, action_t)
+# Output layout of the openpilot 1.0 small model (ONNX metadata `output_slices`; test_opcore.py checks this table against the
+# model file). (start, end) per name, in the model's own order.
+SLICES = dict(lane_lines=(0, 528), lane_lines_prob=(528, 536), road_edges=(536, 800), meta=(800, 855),
+              desire_pred=(855, 887), pose=(887, 899), wide_from_device_euler=(899, 905), road_transform=(905, 917),
+              plan=(917, 1907), lead=(1907, 2051), lead_prob=(2051, 2054), desire_state=(2054, 2062),
+              action=(2062, 2066), hidden_state=(2066, 2578), pad=(2578, 2580))
+OUT_LEN = 2580
 
 def parse(row):
-  """row: float32[2576] -> dict of parsed arrays (upstream Parser on slices)."""
+  """row: float32[2580] -> dict of parsed arrays (upstream Parser on slices, as modeld.py slice_outputs + parse_outputs do:
+  every slice goes in, `action` is not parsed and stays the raw [1,4] slice)."""
   row = np.asarray(row, np.float32)
+  assert row.shape == (OUT_LEN,), row.shape
   outs = {k: row[np.newaxis, a:b].copy() for k, (a, b) in SLICES.items()}
   return Parser().parse_outputs(outs)
 
-# modeld.py get_action_from_model, 'action' not in model_output branch; prev = (curv, accel)
+# ---- upstream drive_helpers.py and modeld.get_action_from_model, executed from the verbatim copies in upstream/ ----------
+def _load_upstream_module(name, filename, stubs):
+  for m, attrs in stubs.items():            # the openpilot packages these files import, reduced to what they use
+    mod = types.ModuleType(m); mod.__dict__.update(attrs); sys.modules[m] = mod
+  spec = importlib.util.spec_from_file_location(name, os.path.join(UP, filename))
+  mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+  return mod
+
+_UP = None
+def _upstream():
+  """(upstream constants module, drive_helpers module, get_action_from_model function, Action stub class)."""
+  global _UP
+  if _UP is None:
+    consts = _load_upstream_module("up_constants", "constants.py", {})
+    dh = _load_upstream_module("up_drive_helpers", "drive_helpers.py", {
+        "openpilot.common.constants": {"ACCELERATION_DUE_TO_GRAVITY": 9.81},     # openpilot/common/constants.py
+        "openpilot.common.realtime": {"DT_CTRL": 0.01, "DT_MDL": 0.05}})         # openpilot/common/realtime.py
+    class Action:                                                                # stands in for log.ModelDataV2.Action
+      def __init__(self, desiredCurvature=0.0, desiredAcceleration=0.0, shouldStop=False):
+        self.desiredCurvature, self.desiredAcceleration, self.shouldStop = desiredCurvature, desiredAcceleration, shouldStop
+    log = types.SimpleNamespace(ModelDataV2=types.SimpleNamespace(Action=Action))
+    # take get_action_from_model and the three constants it uses out of upstream/modeld.py by AST (the module itself needs tinygrad, capnp, ...)
+    tree = ast.parse(open(os.path.join(UP, "modeld.py")).read())
+    want = {"LAT_SMOOTH_SECONDS", "LONG_SMOOTH_SECONDS", "MIN_LAT_CONTROL_SPEED"}
+    body = [n for n in tree.body if (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) in want)
+            or (isinstance(n, ast.FunctionDef) and n.name == "get_action_from_model")]
+    assert len(body) == 4, [getattr(n, "name", None) for n in body]
+    ns = dict(np=np, log=log, get_accel_from_plan=dh.get_accel_from_plan, should_stop=dh.should_stop, smooth_value=dh.smooth_value,
+              get_curvature_from_plan=dh.get_curvature_from_plan, ModelConstants=consts.ModelConstants, Plan=consts.Plan)
+    exec(compile(ast.Module(body=body, type_ignores=[]), "upstream/modeld.py", "exec"), ns)
+    _UP = (consts, dh, ns["get_action_from_model"], Action)
+  return _UP
+
 def get_action(outs, prev, lat_t, long_t, v_ego):
-  v_ego = max(v_ego, 0.)             # modeld.py: v_ego = max(vEgo, 0.)
-  plan = outs['plan'][0]
-  acc = get_accel_from_plan(plan[:, Plan.VELOCITY][:, 0], plan[:, Plan.ACCELERATION][:, 0], ModelConstants.T_IDXS, action_t=long_t)
-  curv = get_curvature_from_plan(plan[:, Plan.T_FROM_CURRENT_EULER][:, 2], plan[:, Plan.ORIENTATION_RATE][:, 2],
-                                 ModelConstants.T_IDXS, v_ego, lat_t)
-  stop = should_stop(v_ego, acc)
-  acc = smooth_value(acc, prev[1], LONG_SMOOTH_SECONDS)
-  curv = smooth_value(curv, prev[0], LAT_SMOOTH_SECONDS) if v_ego > MIN_LAT_CONTROL_SPEED else prev[0]
-  return float(curv), float(acc), bool(stop)
+  """modeld.py get_action_from_model, called as modeld calls it: v_ego = max(vEgo, 0.), prev = (curvature, accel).
+  `outs` is the parsed output dict; it has 'action' (the model's action slice), so upstream takes the `action` branch."""
+  _, _, fn, Action = _upstream()
+  a = fn(outs, Action(desiredCurvature=prev[0], desiredAcceleration=prev[1]), lat_t, long_t, max(v_ego, 0.))
+  return float(a.desiredCurvature), float(a.desiredAcceleration), bool(a.shouldStop)
 
 def result_fields(outs, curv, acc, stop):
   """Flatten parsed outputs into the op_result_t field layout (as modeld/fill_model_msg index them)."""

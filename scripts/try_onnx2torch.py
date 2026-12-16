@@ -19,17 +19,24 @@ except Exception as e:
 ref = np.load(sys.argv[2])
 names = [i.name for i in m.graph.input if i.name not in {x.name for x in m.graph.initializer}]
 print("input order:", names)
-state = {"state_img_q": torch.zeros(2,5,6,128,256, dtype=torch.uint8), "state_desire_q": torch.zeros(100,1,8), "state_feat_q": torch.zeros(96,1,512)}
-worst = 0.0
+# state inputs: shapes and dtypes come from the model (they differ between openpilot releases); a state input X is paired with output next_X
+TORCH_DT = {onnx.TensorProto.UINT8: torch.uint8, onnx.TensorProto.FLOAT: torch.float32}
+out_names = [o.name for o in m.graph.output]
+state_names = [n for n in names if "next_" + n in out_names]
+state = {i.name: torch.zeros([d.dim_value for d in i.type.tensor_type.shape.dim], dtype=TORCH_DT[i.type.tensor_type.elem_type])
+         for i in m.graph.input if i.name in state_names}
+print("state inputs:", {k: tuple(v.shape) for k, v in state.items()}, "outputs:", out_names)
+worst = 0.0; tot = 0.0; cnt = 0
 try:
     with torch.no_grad():
         for t in range(len(ref["frames"])):
             feed = {"new_img": torch.from_numpy(ref["frames"][t]), "desire": torch.from_numpy(ref["desire"][t]),
                     "traffic_convention": torch.from_numpy(ref["traffic_convention"][t]), "action_t": torch.from_numpy(ref["action_t"][t]), **state}
             out = tm(*[feed[n] for n in names])
-            o, state = out[0], {"state_img_q": out[1], "state_desire_q": out[2], "state_feat_q": out[3]}
-            worst = max(worst, float(np.abs(o.float().numpy()[0] - ref["outputs"][t]).max()))
-    print(f"torch module ran {len(ref['frames'])} steps; max abs diff vs ONNX reference: {worst:.5f}")
+            res = dict(zip(out_names, out))
+            o, state = res["outputs"], {n: res["next_" + n] for n in state}
+            d = np.abs(o.float().numpy()[0] - ref["outputs"][t]); worst = max(worst, float(d.max())); tot += float(d.sum()); cnt += d.size
+    print(f"torch module ran {len(ref['frames'])} steps; max abs diff vs ONNX reference: {worst:.5g}, mean abs diff {tot / cnt:.3g}")
     torch.save(tm, sys.argv[1].replace(".onnx", "_torch.pt"))
 except Exception as e:
     traceback.print_exc(limit=3); print("torch run FAILED:", type(e).__name__, str(e)[:400])

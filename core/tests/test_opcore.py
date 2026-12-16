@@ -10,6 +10,7 @@ DRIVER = os.environ.get("OP_DRIVER", os.path.join(HERE, "build", "test_driver"))
 TMP = tempfile.mkdtemp(prefix="opcore_")
 FAILS = []
 RESULT_FLOATS = 3 + 99 + 99 + 264 + 4 + 132 + 4
+OUT_LEN = oracle.OUT_LEN   # 2580, the openpilot 1.0 small model
 
 def check(name, ok, detail):
   print(("PASS " if ok else "FAIL ") + name + ": " + detail, flush=True)
@@ -20,7 +21,7 @@ def tmp(n): return os.path.join(TMP, n)
 
 # ---------------------------------------------------------------- 1. parser
 def parse_cases(rows, params):
-  """rows [N,2576], params [N,3] (v_ego, lat_t, long_t); NaN v_ego = reset prev. Returns C results [N,RF], oracle [N,RF]."""
+  """rows [N,2580], params [N,3] (v_ego, lat_t, long_t); NaN v_ego = reset prev. Returns C results [N,RF], oracle [N,RF]."""
   rows = np.ascontiguousarray(rows, np.float32); params = np.ascontiguousarray(params, np.float32)
   rows.tofile(tmp("rows.bin")); params.tofile(tmp("params.bin"))
   run("parse", tmp("rows.bin"), tmp("params.bin"), tmp("res.bin"))
@@ -66,15 +67,96 @@ def test_parse():
   c, ref = parse_cases(out, params); report_parse("parse ref40 stopped then moving (prev carry)", c, ref)
   # (d) saturating logits: sigmoid clamp at exp(11)
   rng = np.random.default_rng(1); rows = out[:8].copy()
-  rows[:, 645:653] = rng.choice([-60, -12, -11, -10.9, 0, 11, 60], size=(8, 8)); rows[:, 1061:1064] = rng.choice([-80, 80, 0.5], size=(8, 3))
+  a, b = oracle.SLICES["lane_lines_prob"]; rows[:, a:b] = rng.choice([-60, -12, -11, -10.9, 0, 11, 60], size=(8, b - a))
+  a, b = oracle.SLICES["lead_prob"]; rows[:, a:b] = rng.choice([-80, 80, 0.5], size=(8, b - a))
   params = np.stack([np.full(8, 10.0), np.full(8, 0.2), np.full(8, 0.5)], 1); params[0, 0] = np.nan
   c, ref = parse_cases(rows, params); report_parse("parse saturating sigmoid logits", c, ref)
   # (e) the app fixtures (all reference rows, v_ego 0, action_t [0.2,0.5])
-  fx = np.fromfile(os.path.join(ROOT, "fixtures", "outputs_f32.bin"), "<f4").reshape(-1, 2576)
+  fx = np.fromfile(os.path.join(ROOT, "fixtures", "outputs_f32.bin"), "<f4").reshape(-1, OUT_LEN)
   params = np.tile([0.0, 0.2, 0.5], (len(fx), 1)); params[0, 0] = np.nan
   c, ref = parse_cases(fx, params); report_parse("parse fixtures/outputs_f32.bin (v_ego=0)", c, ref)
   check("fixture outputs == all %d reference rows" % len(fx), len(fx) == 40 and np.array_equal(fx, out[:len(fx)]), "bitwise")
   return d
+
+# ---------------------------------------------------------------- 1b. layout, upstream consistency, action semantics, mutants
+def test_layout():
+  """The oracle's slice table must be what the model file says (not just what this repo believes), and the oracle's copies
+  must be the upstream v1.0 files."""
+  import base64, io, pickle, onnx
+  class U(pickle.Unpickler):                    # restricted: the model's metadata is data, only builtins.slice may be built
+    def find_class(self, mod, name):
+      if (mod, name) == ("builtins", "slice"): return slice
+      raise pickle.UnpicklingError("blocked %s.%s" % (mod, name))
+  m = onnx.load(os.path.join(ROOT, "models", "driving_supercombo.onnx"), load_external_data=False)
+  meta = {p.key: p.value for p in m.metadata_props}
+  sl = U(io.BytesIO(base64.b64decode(meta["output_slices"]))).load()
+  got = {k: (v.start, v.stop) for k, v in sl.items()}
+  check("oracle SLICES == the model's output_slices metadata (names, offsets, order)", got == oracle.SLICES and list(got) == list(oracle.SLICES),
+        "%d slices; first difference %s" % (len(got), next(((k, got.get(k), oracle.SLICES.get(k)) for k in set(got) | set(oracle.SLICES) if got.get(k) != oracle.SLICES.get(k)), None)))
+  out_shape = [d.dim_value for d in next(o for o in m.graph.output if o.name == "outputs").type.tensor_type.shape.dim]
+  check("model output `outputs` shape == [1, OP_OUT_LEN]", out_shape == [1, OUT_LEN] and oracle.SLICES["pad"][1] == OUT_LEN, str(out_shape))
+  up = os.path.join(HERE, "oracle", "upstream"); orc = os.path.join(HERE, "oracle")
+  def norm(path, drop): return [l for l in open(path).read().splitlines() if not l.startswith(drop)]
+  check("oracle_parser.py == upstream/parse_model_outputs.py except header comment and import line",
+        norm(os.path.join(orc, "oracle_parser.py"), ("#", "from upstream_constants", "from openpilot.selfdrive.modeld.constants"))
+        == norm(os.path.join(up, "parse_model_outputs.py"), ("#", "from upstream_constants", "from openpilot.selfdrive.modeld.constants")), "")
+  check("upstream_constants.py == upstream/constants.py except header comment",
+        norm(os.path.join(orc, "upstream_constants.py"), ("#",)) == norm(os.path.join(up, "constants.py"), ("#",)), "")
+
+def test_action_semantics(d):
+  """Independent of the oracle's use of upstream code: the numbers the `action` slice must produce, written out by hand."""
+  out = d["outputs"].astype(np.float32); n = len(out)
+  a0, a1 = oracle.SLICES["action"][0], oracle.SLICES["action"][0] + 1
+  alpha = 1 - np.exp(-0.05 / 0.3)
+  ok = True; worst = 0.0
+  for v in (0.0, 0.2, 0.31, 1.0, 2.0, 2.5, 3.0, 15.0, 30.0):
+    rows = out[: 6]; params = np.tile([v, 0.2, 0.5], (len(rows), 1))   # prev starts at (0, 0) in both C and oracle
+    c, _ = parse_cases(rows, params)
+    pc, pa = 0.0, 0.0
+    for i, r in enumerate(rows):
+      raw_acc, raw_curv = float(r[a1]), float(r[a0]) / max(2.5, v) ** 2
+      stop = v < 0.3 and raw_acc < 0.1
+      pa = alpha * raw_acc + (1 - alpha) * pa
+      if v > 0.3: pc = raw_curv        # tau 0 -> no smoothing
+      want = (pc, pa, float(stop))
+      worst = max(worst, max(abs(c[i, 0] - want[0]) / (1e-6 + abs(want[0])), abs(c[i, 1] - want[1]) / (1e-6 + abs(want[1])))); ok &= bool(c[i, 2] == want[2])
+  check("C action branch == hand-written formulas (curvature = action[0]/max(2.5,v)^2, accel = action[1] smoothed 0.3 s, stop)", worst < 1e-4 and ok,
+        "worst rel err %.2e, should_stop identical=%s" % (worst, ok))
+  c, ref = parse_cases(out, np.tile([15.0, 0.2, 0.5], (n, 1)))
+  check("the action slice gives nonzero curvature and acceleration on the reference rows (the comparison above is not on zeros)", float(np.abs(ref[:, 0]).max()) > 1e-5 and float(np.abs(ref[:, 1]).max()) > 0.01,
+        "max |curv| %.2e, max |accel| %.3f" % (np.abs(ref[:, 0]).max(), np.abs(ref[:, 1]).max()))
+
+def test_mutants(d):
+  """Teeth: compile copies of opcore.c with one constant changed and require the parse comparison to FAIL for each."""
+  import re
+  global DRIVER
+  out = d["outputs"].astype(np.float32); at = d["action_t"][:, 0, :]; n = len(out)
+  vs = np.array([-2, 0, 0.1, 0.29, 0.3, 0.31, 0.99, 1.0, 1.01, 3, 12, 40])
+  params = np.stack([vs[np.arange(n) % len(vs)], at[:, 0], at[:, 1]], 1); params[0, 0] = np.nan
+  params2 = np.stack([np.linspace(5, 25, n), at[:, 0], at[:, 1]], 1)
+  src = open(os.path.join(ROOT, "core", "opcore.c")).read()
+  mutants = [("OFF_LANE_LINES", "0", "1"), ("OFF_LANE_LINES_PROB", "528", "529"), ("OFF_ROAD_EDGES", "536", "537"),
+             ("OFF_PLAN", "917", "918"), ("OFF_LEAD", "1907", "1908"), ("OFF_LEAD_PROB", "2051", "2052"), ("OFF_ACTION", "2062", "2063"),
+             ("OFF_PLAN", "917", "1576"),                       # the previous (v0.11.2) plan offset
+             ("MIN_ACTION_SPEED", "2.5", "1.0"), ("LAT_SMOOTH_SECONDS", "0.0", "0.1"), ("LONG_SMOOTH_SECONDS", "0.3", "0.5"),
+             ("MIN_LAT_CONTROL_SPEED", "0.3", "0.5")]
+  good = DRIVER; caught = []; missed = []
+  try:
+    for k, (name, old, new) in enumerate(mutants):
+      pat = r"(#define %s\s+)%s\b" % (name, re.escape(old)); mut, cnt = re.subn(pat, r"\g<1>" + new, src, count=1)
+      assert cnt == 1, (name, old)
+      cpath = tmp("mutant_%d.c" % k); open(cpath, "w").write(mut)
+      exe = tmp("mutant_%d" % k)
+      subprocess.run(["cc", "-std=c99", "-O2", "-I", os.path.join(ROOT, "core"), "-o", exe, os.path.join(HERE, "test_driver.c"), cpath, "-lm"], check=True)
+      DRIVER = exe; bad = False
+      for prm in (params, params2):
+        c, ref = parse_cases(out, prm); e = relerr(c, ref)
+        bad |= (max(float(e[:, a:b].max()) for _, a, b in SEGS) >= 1e-4) or not np.array_equal(c[:, 2], ref[:, 2])
+      (caught if bad else missed).append("%s %s->%s" % (name, old, new))
+  finally:
+    DRIVER = good
+  check("mutation teeth: every changed offset/constant in opcore.c makes the parse comparison fail", not missed and len(caught) == len(mutants),
+        "%d/%d mutants caught%s" % (len(caught), len(mutants), "; MISSED: " + ", ".join(missed) if missed else ""))
 
 # ---------------------------------------------------------------- 2. warp matrix
 def test_matrix():
@@ -199,7 +281,7 @@ def test_e2e():
 def test_fixtures():
   import onnxruntime as ort
   fr = np.fromfile(os.path.join(ROOT, "fixtures", "frames_u8.bin"), np.uint8).reshape(-1, 2, 6, 128, 256)
-  ex = np.fromfile(os.path.join(ROOT, "fixtures", "outputs_f32.bin"), "<f4").reshape(-1, 2576)
+  ex = np.fromfile(os.path.join(ROOT, "fixtures", "outputs_f32.bin"), "<f4").reshape(-1, OUT_LEN)
   assert len(fr) == len(ex) == 40
   sess = ort.InferenceSession(os.path.join(ROOT, "models", "driving_supercombo_fp32.onnx"), providers=["CPUExecutionProvider"])
   ins = {i.name: i for i in sess.get_inputs()}; outs = [o.name for o in sess.get_outputs()]
@@ -243,9 +325,9 @@ def test_history():
   lean = os.path.join(ROOT, "models", "driving_supercombo_lean_fp32.onnx")
   if not os.path.exists(lean):
     check("history -> lean model replay", False, "models/driving_supercombo_lean_fp32.onnx missing (run scripts/make_lean.py)"); return
-  ex = np.fromfile(os.path.join(ROOT, "fixtures", "outputs_f32.bin"), "<f4").reshape(-1, 2576)
+  ex = np.fromfile(os.path.join(ROOT, "fixtures", "outputs_f32.bin"), "<f4").reshape(-1, OUT_LEN)
   sess = ort.InferenceSession(lean, providers=["CPUExecutionProvider"]); outs = [o.name for o in sess.get_outputs()]
-  st = {"state_desire_q": np.zeros((100, 1, 8), np.float32), "state_feat_q": np.zeros((96, 1, 512), np.float32)}; worst = 0.0
+  st = {i.name: np.zeros(i.shape, np.float32) for i in sess.get_inputs() if i.name.startswith("state_")}; worst = 0.0
   for t in range(n):
     des = np.zeros(8, np.float32)
     if t == 20: des[3] = 1.0
@@ -257,6 +339,6 @@ def test_history():
 
 if __name__ == "__main__":
   t0 = time.time()
-  test_parse(); test_matrix(); test_warp(); test_e2e(); test_fixtures(); test_history()
+  test_layout(); d = test_parse(); test_action_semantics(d); test_mutants(d); test_matrix(); test_warp(); test_e2e(); test_fixtures(); test_history()
   print("\n%s (%.0fs)" % ("ALL PASSED" if not FAILS else "FAILED: " + ", ".join(FAILS), time.time() - t0))
   sys.exit(1 if FAILS else 0)

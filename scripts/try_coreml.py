@@ -9,16 +9,20 @@ from onnx2torch import convert
 import coremltools as ct
 
 img_mode = sys.argv[3] if len(sys.argv) > 3 else "uint8"
-tm = convert(onnx.load(sys.argv[1])).eval()
+om = onnx.load(sys.argv[1])
+tm = convert(om).eval()
 img_t = torch.uint8 if img_mode == "uint8" else torch.float32
 lean = len(sys.argv) > 4 and sys.argv[4] == "lean"
-if lean:
-    ex = (torch.zeros(1,24,128,256), torch.zeros(8), torch.zeros(1,2), torch.zeros(1,2), torch.zeros(100,1,8), torch.zeros(96,1,512))
-    names = ["img_stack", "desire", "traffic_convention", "action_t", "state_desire_q", "state_feat_q"]
-else:
-    ex = (torch.zeros(2,6,128,256, dtype=img_t), torch.zeros(8), torch.zeros(1,2), torch.zeros(1,2),
-          torch.zeros(2,5,6,128,256, dtype=img_t), torch.zeros(100,1,8), torch.zeros(96,1,512))
-    names = ["new_img", "desire", "traffic_convention", "action_t", "state_img_q", "state_desire_q", "state_feat_q"]
+# Input names, shapes, dtypes and output names come from the ONNX graph itself (they differ between openpilot releases).
+# Lean model: img_stack [1,24,128,256] float32 and the two small state queues; full model: new_img, state_img_q (uint8) etc.
+weights = {x.name for x in om.graph.initializer}
+gin = [i for i in om.graph.input if i.name not in weights]
+names = [i.name for i in gin]
+assert ("img_stack" in names) == lean, ("model/mode mismatch: lean=%s but inputs are %s" % (lean, names))
+def _dt(i): return {onnx.TensorProto.UINT8: img_t, onnx.TensorProto.FLOAT: torch.float32}[i.type.tensor_type.elem_type]
+ex = tuple(torch.zeros([d.dim_value for d in i.type.tensor_type.shape.dim], dtype=_dt(i)) for i in gin)
+out_names = [o.name for o in om.graph.output]
+print("inputs from graph:", [(n, tuple(e.shape), str(e.dtype)) for n, e in zip(names, ex)]); print("outputs from graph:", out_names)
 with torch.no_grad():
     traced = torch.jit.trace(tm, ex, check_trace=False)
 print("torch.jit.trace: OK")
@@ -26,7 +30,6 @@ dt = {"uint8": None, "float": np.float32}
 inputs = [ct.TensorType(name=n, shape=tuple(e.shape), dtype=(np.float32 if e.dtype != torch.uint8 else (np.float32 if img_mode == "float" else np.uint8)))
           for n, e in zip(names, ex)]
 try:
-    out_names = ["outputs", "next_state_desire_q", "next_state_feat_q"] if lean else ["outputs", "next_state_img_q", "next_state_desire_q", "next_state_feat_q"]
     import os
     pipeline = ct.PassPipeline.DEFAULT
     if os.environ.get("GELU_EXPLICIT") == "1":   # stop coremltools from recognising the formula and fusing it back into a gelu op
