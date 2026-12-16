@@ -416,3 +416,33 @@ The same four variants gave the same verdicts with ANEForge's current main (8995
 ## 9. Files
 
 Changed or new in `experiments/ane_variants/`: `rewrites.py` (rewritten for the 1.0 graph), `layout.py` (new: queue and output layout read from the graph), `inventory.py` (new), `mac_count.py` (more classes, any model, JSON), `make_variants.py` (variant list and per-step node counts), `verify_variants.py` (shapes and feature row from the graph; `--real fixtures`; `--fp16w`), `convert_variants.py`, `precision_controls.py`, `check_stem_fold.py`, `aneforge_check.py` (also counts negative-index Gathers), `make_report.py`, `run_all.sh` (output directory `OUT`, no longer needs a real-reference file), `gb.py` (reads the layout). Unchanged: `fp16_exactness.py`, `shim_extra.py`. Workflow: `.github/workflows/ane-variants.yml`.
+
+### Core ML execution on a Mac, openpilot 1.0 model (GitHub macos-15 runner, run 49906969667, 2026-12-16)
+
+`.github/workflows/ane-variants.yml` built every drop-in variant from the committed model, converted it and ran it with
+`scripts/verify_coreml_mac.py`. Numbers are max / mean abs difference to the float32 reference over 40 steps; "synthetic" is
+`reference/driving_reference_fp32.npz`, "real" is the 40-frame road fixture. CPU_ONLY and ALL compute units gave identical differences
+for every variant, so one column each is shown. The runner is a virtual machine with no Neural Engine.
+
+| variant | synthetic max / mean | real max / mean |
+|---|---|---|
+| base (the shipped lean package) | 0.982 / 0.00859 | 0.788 / 0.01005 |
+| A | 0.982 / 0.00859 | 0.788 / 0.01005 |
+| B | 1.258 / 0.01068 | 0.825 / 0.00959 |
+| C | 1.014 / 0.00925 | 0.850 / 0.01042 |
+| C_W | 1.014 / 0.00925 | 0.850 / 0.01042 |
+| C_qk | 1.230 / 0.00919 | 0.850 / 0.01049 |
+| E | 0.982 / 0.00859 | 0.788 / 0.01005 |
+| E_new | 0.982 / 0.00859 | 0.788 / 0.01005 |
+| E_fold | 0.980 / 0.00859 | 0.787 / 0.01005 |
+| ALL_DROPIN_noB | 1.014 / 0.00913 | 0.850 / 0.01043 |
+| ALL_DROPIN | 1.264 / 0.01153 | 0.813 / 0.01017 |
+| ALL_DROPIN_noB_W | 1.014 / 0.00913 | 0.850 / 0.01043 |
+| ALL_DROPIN_noB_qk | 1.139 / 0.00916 | 0.870 / 0.01046 |
+
+- Every package loads and runs in Core ML. A, E and E_new give exactly the base package's numbers. The convolution-form variants (C and the
+  combinations) are within 0.0006 of the base package's mean difference on synthetic frames and 0.0004 on real frames; B and ALL_DROPIN (input
+  normalisation folded into the stem) are the furthest, at 0.0107 and 0.0115 mean on synthetic frames.
+- Median time per run ranged from 14 to 38 ms across variants and compute units, with the same package differing by up to a factor of two
+  between its own runs. As for the old model, no speed conclusion can be drawn from this runner.
+- Not answered here: anything on a Neural Engine (placement, whether the compiler accepts the erf-form GELUs or the 1x25 window convolution, speed).
