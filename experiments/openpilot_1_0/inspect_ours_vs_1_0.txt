@@ -1,0 +1,21 @@
+===  /tmp/claude-0/s/536842093369/scratchpad/op1/dl/small/ours_64f9b47.onnx 60918562 bytes sha256 65a08adc31d5c456219687d99b7bf5e44d61dae2d49ea67850e76105c7248cce
+ir 10 opset [('ai.onnx', 20)] producer pytorch 2.13.0+cu130
+nodes 377
+inputs : [('new_img', 'UINT8', [2, 6, 128, 256]), ('desire', 'FLOAT', [8]), ('traffic_convention', 'FLOAT', [1, 2]), ('action_t', 'FLOAT', [1, 2]), ('state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('state_desire_q', 'FLOAT', [100, 1, 8]), ('state_feat_q', 'FLOAT', [96, 1, 512])]
+outputs: [('outputs', 'FLOAT', [1, 2576]), ('next_state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('next_state_desire_q', 'FLOAT', [100, 1, 8]), ('next_state_feat_q', 'FLOAT', [96, 1, 512])]
+ops: {'Gemm': 82, 'Relu': 64, 'Conv': 60, 'Add': 47, 'Gelu': 20, 'Mul': 19, 'Slice': 11, 'Reshape': 9, 'Concat': 8, 'MatMul': 8, 'Transpose': 7, 'Cast': 7, 'Unsqueeze': 4, 'Sigmoid': 4, 'Gather': 3, 'Div': 3, 'Identity': 3, 'Squeeze': 3, 'ReduceMean': 2, 'ReduceL2': 2, 'Clip': 2, 'Expand': 2, 'LayerNormalization': 2, 'ReduceMax': 1, 'Sub': 1, 'GatherND': 1, 'Where': 1, 'Softmax': 1}
+initializers 345 count by dtype {'INT64': 29, 'FLOAT16': 315, 'BOOL': 1} elements {'INT64': 58, 'FLOAT16': 30003201, 'BOOL': 81}
+meta output_slices gASVcwEAAAAAAAB9lCiMBG1ldGGUjAhidWlsdGluc5SMBXNsaWNllJOUSwBLN06HlFKUjAtkZXNp
+
+meta model_checkpoint 6a7d09ad-bcc9-43bc-916d-29287e60cee2/200/a27b3122-733e-4a65-938b-acfebebbe5e8/100
+===  /tmp/claude-0/s/536842093369/scratchpad/op1/dl/small/new.onnx 69699274 bytes sha256 586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c
+ir 10 opset [('ai.onnx', 20)] producer pytorch 2.14.1+cu130
+nodes 440
+inputs : [('new_img', 'UINT8', [2, 6, 128, 256]), ('desire', 'FLOAT', [8]), ('traffic_convention', 'FLOAT', [1, 2]), ('action_t', 'FLOAT', [1, 2]), ('state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('state_desire_q', 'FLOAT', [132, 1, 8]), ('state_feat_q', 'FLOAT', [128, 1, 512])]
+outputs: [('outputs', 'FLOAT', [1, 2580]), ('next_state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('next_state_desire_q', 'FLOAT', [132, 1, 8]), ('next_state_feat_q', 'FLOAT', [128, 1, 512])]
+ops: {'Add': 67, 'Conv': 61, 'Gemm': 42, 'MatMul': 42, 'Gelu': 37, 'LayerNormalization': 33, 'Mul': 29, 'Reshape': 26, 'Transpose': 20, 'Squeeze': 15, 'Sigmoid': 8, 'Slice': 7, 'Unsqueeze': 7, 'Concat': 7, 'Gather': 7, 'Cast': 6, 'Split': 6, 'Where': 5, 'Softmax': 5, 'ReduceMean': 3, 'Expand': 2, 'ReduceMax': 1, 'Sub': 1, 'Div': 1, 'Relu': 1, 'GatherND': 1}
+initializers 351 count by dtype {'FLOAT16': 326, 'INT64': 24, 'BOOL': 1} elements {'FLOAT16': 34297606, 'INT64': 284, 'BOOL': 81}
+meta output_slices gASVkwEAAAAAAAB9lCiMCmxhbmVfbGluZXOUjAhidWlsdGluc5SMBXNsaWNllJOUSwBNEAJOh5RS
+aARNEgpNFApOh5RSlHUu
+
+meta model_checkpoint 22843c35-4236-4971-bc3b-934fb0cddfc2/40960/b387361f-2abe-4fd3-b341-2f920dcd4aea/1

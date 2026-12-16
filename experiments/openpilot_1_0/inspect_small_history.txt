@@ -1,0 +1,18 @@
+===  /tmp/claude-0/s/536842093369/scratchpad/op1/dl/small/b3ab22e.onnx 69671018 bytes sha256 350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82
+ir 10 opset [('ai.onnx', 20)] producer pytorch 2.14.1+cu130
+nodes 441
+inputs : [('new_img', 'UINT8', [2, 6, 128, 256]), ('desire', 'FLOAT', [8]), ('traffic_convention', 'FLOAT', [1, 2]), ('action_t', 'FLOAT', [1, 2]), ('state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('state_desire_q', 'FLOAT', [132, 1, 8]), ('state_feat_q', 'FLOAT', [128, 1, 512])]
+outputs: [('outputs', 'FLOAT', [1, 2580]), ('next_state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('next_state_desire_q', 'FLOAT', [132, 1, 8]), ('next_state_feat_q', 'FLOAT', [128, 1, 512])]
+initializers 351 count by dtype {'FLOAT16': 326, 'INT64': 24, 'BOOL': 1} elements {'FLOAT16': 34297606, 'INT64': 284, 'BOOL': 81}
+===  /tmp/claude-0/s/536842093369/scratchpad/op1/dl/small/e170f08.onnx 69700577 bytes sha256 1fde7dcba06458495ceefed58cc62757ffa236972eb38446540208704d4c3716
+ir 10 opset [('ai.onnx', 20)] producer pytorch 2.14.1+cu130
+nodes 440
+inputs : [('new_img', 'UINT8', [2, 6, 128, 256]), ('desire', 'FLOAT', [8]), ('traffic_convention', 'FLOAT', [1, 2]), ('action_t', 'FLOAT', [1, 2]), ('state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('state_desire_q', 'FLOAT', [132, 1, 8]), ('state_feat_q', 'FLOAT', [128, 1, 512])]
+outputs: [('outputs', 'FLOAT', [1, 2580]), ('next_state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('next_state_desire_q', 'FLOAT', [132, 1, 8]), ('next_state_feat_q', 'FLOAT', [128, 1, 512])]
+initializers 351 count by dtype {'FLOAT16': 326, 'INT64': 24, 'BOOL': 1} elements {'FLOAT16': 34297606, 'INT64': 284, 'BOOL': 81}
+===  /tmp/claude-0/s/536842093369/scratchpad/op1/dl/small/c162fdc.onnx 69699272 bytes sha256 962396e7909556af6a9c7bfb7ad6db01a8d2c8da0760379eb71efda004cb3548
+ir 10 opset [('ai.onnx', 20)] producer pytorch 2.14.1+cu130
+nodes 440
+inputs : [('new_img', 'UINT8', [2, 6, 128, 256]), ('desire', 'FLOAT', [8]), ('traffic_convention', 'FLOAT', [1, 2]), ('action_t', 'FLOAT', [1, 2]), ('state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('state_desire_q', 'FLOAT', [132, 1, 8]), ('state_feat_q', 'FLOAT', [128, 1, 512])]
+outputs: [('outputs', 'FLOAT', [1, 2580]), ('next_state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('next_state_desire_q', 'FLOAT', [132, 1, 8]), ('next_state_feat_q', 'FLOAT', [128, 1, 512])]
+initializers 351 count by dtype {'FLOAT16': 326, 'INT64': 24, 'BOOL': 1} elements {'FLOAT16': 34297606, 'INT64': 284, 'BOOL': 81}

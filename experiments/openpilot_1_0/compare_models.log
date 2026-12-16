@@ -1,0 +1,53 @@
+[0;93m2026-12-16 17:27:05.495747749 [W:onnxruntime:, constant_folding.cc:589 ApplyImpl] Could not find a CPU kernel and hence can't constant fold Sqrt node ''[m
+[0;93m2026-12-16 17:27:05.496273838 [W:onnxruntime:, constant_folding.cc:589 ApplyImpl] Could not find a CPU kernel and hence can't constant fold Sqrt node ''[m
+[0;93m2026-12-16 17:27:05.509516190 [W:onnxruntime:, constant_folding.cc:589 ApplyImpl] Could not find a CPU kernel and hence can't constant fold Sqrt node ''[m
+[0;93m2026-12-16 17:27:05.509586081 [W:onnxruntime:, constant_folding.cc:589 ApplyImpl] Could not find a CPU kernel and hence can't constant fold Sqrt node ''[m
+old inputs {'new_img': ((2, 6, 128, 256), <class 'numpy.uint8'>), 'desire': ((8,), <class 'numpy.float32'>), 'traffic_convention': ((1, 2), <class 'numpy.float32'>), 'action_t': ((1, 2), <class 'numpy.float32'>), 'state_img_q': ((2, 5, 6, 128, 256), <class 'numpy.uint8'>), 'state_desire_q': ((100, 1, 8), <class 'numpy.float32'>), 'state_feat_q': ((96, 1, 512), <class 'numpy.float32'>)}
+new inputs {'new_img': ((2, 6, 128, 256), <class 'numpy.uint8'>), 'desire': ((8,), <class 'numpy.float32'>), 'traffic_convention': ((1, 2), <class 'numpy.float32'>), 'action_t': ((1, 2), <class 'numpy.float32'>), 'state_img_q': ((2, 5, 6, 128, 256), <class 'numpy.uint8'>), 'state_desire_q': ((132, 1, 8), <class 'numpy.float32'>), 'state_feat_q': ((128, 1, 512), <class 'numpy.float32'>)}
+old output shape (40, 2576), new (40, 2580); finite old True new True
+sanity: old fp16 model in ORT vs committed fp32 reference outputs: worst 0.2410, mean 0.00100
+
+old(plan branch) vs new(plan branch)  [steps 0..39]
+quantity                              mean|d|   worst|d|     old mean   new mean
+desired curvature (1/m)               0.00027    0.00136      0.00043    0.00025
+desired accel (m/s^2)                 0.15363    0.37229      0.01888    0.17066
+plan x @10s (m)                      12.52031   32.25000    160.32031  171.72812
+plan y @10s (m)                       1.60673    6.92969      2.64553    3.38864
+plan v @10s (m/s)                     1.31133    2.91406     15.82285   17.06582
+lane-line prob (4 lines, mean)        0.06139    0.35554      0.50608    0.52780
+lead prob                             0.03360    0.27245      0.90096    0.92247
+
+old(plan branch) vs new(action branch, what modeld 1.0 uses)  [steps 0..39]
+quantity                              mean|d|   worst|d|     old mean   new mean
+desired curvature (1/m)               0.00026    0.00116      0.00043    0.00026
+desired accel (m/s^2)                 0.13786    0.36523      0.01888   -0.11529
+plan x @10s (m)                      12.52031   32.25000    160.32031  171.72812
+plan y @10s (m)                       1.60673    6.92969      2.64553    3.38864
+plan v @10s (m/s)                     1.31133    2.91406     15.82285   17.06582
+lane-line prob (4 lines, mean)        0.06139    0.35554      0.50608    0.52780
+lead prob                             0.03360    0.27245      0.90096    0.92247
+
+old(plan branch) vs new(plan branch)  [steps 20..39]
+quantity                              mean|d|   worst|d|     old mean   new mean
+desired curvature (1/m)               0.00013    0.00046      0.00054    0.00042
+desired accel (m/s^2)                 0.18742    0.37229     -0.09642    0.09101
+plan x @10s (m)                       5.78125   11.75000    163.13126  166.68750
+plan y @10s (m)                       2.32109    6.92969      3.18335    5.00386
+plan v @10s (m/s)                     0.86094    1.64844     15.77852   16.50274
+lane-line prob (4 lines, mean)        0.06045    0.33852      0.55517    0.59374
+lead prob                             0.00204    0.00772      0.99742    0.99894
+
+old(plan branch) vs new(action branch, what modeld 1.0 uses)  [steps 20..39]
+quantity                              mean|d|   worst|d|     old mean   new mean
+desired curvature (1/m)               0.00022    0.00035      0.00054    0.00035
+desired accel (m/s^2)                 0.05213    0.09473     -0.09642   -0.14116
+plan x @10s (m)                       5.78125   11.75000    163.13126  166.68750
+plan y @10s (m)                       2.32109    6.92969      3.18335    5.00386
+plan v @10s (m/s)                     0.86094    1.64844     15.77852   16.50274
+lane-line prob (4 lines, mean)        0.06045    0.33852      0.55517    0.59374
+lead prob                             0.00204    0.00772      0.99742    0.99894
+
+new model, action branch vs plan branch (same model):
+  desired curvature (1/m)        mean 0.00015 worst 0.00034
+  desired accel (m/s^2)          mean 0.28595 worst 0.47073
+new model raw action output [curv*v^2-ish, accel] first/last steps: [ 0.052948   -0.04324341 -9.1015625  -8.296875  ] [ 0.06280518 -0.22973633 -2.3710938  -0.33203125]

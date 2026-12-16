@@ -93,6 +93,11 @@ Per-stage timings (`build_ms`, `predict_ms`, `carry_ms`, `parse_ms`, and `warp_m
 - `experiments/calibration/`: openpilot's own calibration estimator (a port of `calibrationd`) replayed on the six
   clips from zero and from wrong starting angles. It gets to within about 0.05 to 0.3 degrees of the device's
   logged calibration after 5 s of valid driving; one night clip does not recover from a negative yaw start.
+- `experiments/openpilot_1_0/`: what openpilot 1.0 (2026-12-15) changed relative to this port. The small model
+  here is the v0.11.2 one; 1.0 ships a different small model (440 nodes, output length 2580, a new `action`
+  output, longer state queues), so the constants, fixtures and conversion scripts here do not fit it yet.
+- `experiments/coyote/`: notes on the coyote / mil_spec projects, which drive the Neural Engine on Macs through
+  private interfaces. Source read only; nothing run.
 - `experiments/ane_variants/`: graph rewrites of the small model aimed at the Neural Engine, each checked against
   the reference. Speed is not measured anywhere yet.
 

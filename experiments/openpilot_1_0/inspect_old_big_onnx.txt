@@ -1,0 +1,11 @@
+===  /tmp/claude-0/s/536842093369/scratchpad/op1/dl/big/old_big.onnx 766018462 bytes sha256 6fee5937923c74848df4a63f6239eb6331c6274dd4bdb7a5d6ec0388a8b543d5
+ir 10 opset [('ai.onnx', 20), ('org.tinygrad', 1)] producer pytorch 2.13.0+cu130
+nodes 837
+inputs : [('new_img', 'UINT8', [2, 6, 128, 256]), ('desire', 'FLOAT', [8]), ('traffic_convention', 'FLOAT', [1, 2]), ('action_t', 'FLOAT', [1, 2]), ('state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('state_desire_q', 'FLOAT', [132, 1, 8]), ('state_feat_q', 'FLOAT', [128, 1, 16384])]
+outputs: [('outputs', 'FLOAT', [1, 18452]), ('next_state_img_q', 'UINT8', [2, 5, 6, 128, 256]), ('next_state_desire_q', 'FLOAT', [132, 1, 8]), ('next_state_feat_q', 'FLOAT', [128, 1, 16384])]
+ops: {'Add': 180, 'MatMul': 132, 'Transpose': 111, 'LayerNormalization': 85, 'Gelu': 56, 'Mul': 54, 'Conv': 41, 'Gemm': 37, 'Reshape': 34, 'Squeeze': 24, 'Unsqueeze': 9, 'Gather': 9, 'Split': 8, 'Not': 8, 'Where': 8, 'Softmax': 8, 'Slice': 7, 'Concat': 6, 'Cast': 6, 'Sigmoid': 6, 'Expand': 2, 'ReduceMax': 1, 'Sub': 1, 'Div': 1, 'Contiguous': 1, 'ReduceMean': 1, 'GatherND': 1}
+initializers 612 count by dtype {'INT64': 27, 'FLOAT16': 577, 'BOOL': 8} elements {'INT64': 319, 'FLOAT16': 381590468, 'BOOL': 663552}
+meta output_slices gASVkwEAAAAAAAB9lCiMCmxhbmVfbGluZXOUjAhidWlsdGluc5SMBXNsaWNllJOUSwBNEAJOh5RS
+aARNEkhNFEhOh5RSlHUu
+
+meta model_checkpoint b9facbcc-4d47-410e-b3ce-dfcbad12ba92/56320/1a421175-db71-4e3d-9d62-e2166421b02b/12864

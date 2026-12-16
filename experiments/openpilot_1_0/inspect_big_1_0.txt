@@ -1,0 +1,27 @@
+file bytes 764648487; out-of-band container; opcode stream bytes 795675; raw buffer region bytes 763852804
+persistent-id references (out-of-band buffer views): 584
+
+referenced globals (module, name): count
+  tinygrad.device.BufferSpec: 1
+  tinygrad.dtype.AddrSpace: 1
+  tinygrad.dtype.DType: 1
+  tinygrad.engine.jit.CapturedJit: 1
+  tinygrad.engine.jit._TinyJit: 1
+  tinygrad.helpers.Target: 1
+  tinygrad.renderer.Estimates: 1
+  tinygrad.runtime.support.hcq2.HCQInfo: 1
+  tinygrad.uop.Ops: 1
+  tinygrad.uop.ops.AxisType: 1
+  tinygrad.uop.ops.CallInfo: 1
+  tinygrad.uop.ops.KernelInfo: 1
+  tinygrad.uop.ops.NativeInfo: 1
+  tinygrad.uop.ops.ParamArg: 1
+  tinygrad.uop.ops.ProgramInfo: 1
+  tinygrad.uop.ops.UOp: 1
+
+opcode counts: {'BINGET': 33138, 'MEMOIZE': 26073, 'LONG_BINGET': 17604, 'NONE': 8989, 'TUPLE3': 8667, 'REDUCE': 8172, 'EMPTY_TUPLE': 6561, 'BININT2': 4837, 'NEWFALSE': 2889, 'MARK': 2525, 'TUPLE1': 2525, 'BININT': 2155}
+
+device-like strings: {'CPU': 2, 'LLVM': 1, 'AMD': 2}
+
+kernel-name strings (ANSI colour codes stripped), distinct: 0
+  (the same name can be reused by several launches; per-launch list is in analyze_pkl.py)
