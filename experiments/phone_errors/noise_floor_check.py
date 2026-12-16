@@ -5,7 +5,7 @@ Usage: RF_SCRATCH=<dir with real_reference_fp32[_<tag>].npz, real_meta.npz> pyth
 Model: RF_MODEL (float32 ONNX, default models/driving_supercombo_fp32.onnx) and RF_TAG, as in experiments/real_footage/rf_common.py.
 The state shapes, the output slices and the driving quantities (`action` branch for openpilot 1.0, plan branch for v0.11.2, and for a
 model with `action` also the plan-formula curvature / acceleration) come from the model file. The noise draw is the same for every model
-(seed 0, shape of the frames). Writes $RF_SCRATCH/floor[_<tag>].json: mean / worst |perturbed - unperturbed| per driving quantity over
+(seed 0 unless RF_NOISE_SEED is set; shape of the frames). Writes $RF_SCRATCH/floor[_<tag>].json: mean / worst |perturbed - unperturbed| per driving quantity over
 warm steps (100..599), and over the turn steps (|unperturbed desired curvature| > 0.01 1/m) and the other warm steps separately.
 """
 import os, sys, json
@@ -28,7 +28,8 @@ n = len(base); warm = np.arange(n) >= 100; turn = warm & (np.abs(qb["curv"]) > 0
 sls = {"warm": slice(100, None)}
 if turn.any(): sls["turn"] = turn
 if (warm & ~turn).any(): sls["other"] = warm & ~turn
-rng = np.random.default_rng(0)
+SEED = int(os.environ.get("RF_NOISE_SEED", 0))      # 0 = the draw of the original study; other seeds only to see how much the floor itself varies
+rng = np.random.default_rng(SEED)
 cases = {"noise1": ("+-1 grey level random noise", np.clip(fr.astype(np.int16) + rng.integers(-1, 2, fr.shape, dtype=np.int8), 0, 255).astype(np.uint8)),
          "shift1": ("1-sample horizontal shift", np.roll(fr, 1, axis=-1))}
 out = {}
@@ -38,4 +39,4 @@ for key, (name, f) in cases.items():
         a = np.abs(np.asarray(q[k], float) - np.asarray(qb[k], float))[100:]
         print("   %-6s mean %.6f worst %.6f" % (k, a.mean(), a.max()))
     out[key] = {s: dict(raw=rf.raw_diff(y, base, sl), drv=rf.driving_diff(q, qb, sl), n=int(np.arange(n)[sl].size)) for s, sl in sls.items()}
-json.dump(out, open(rf.tagged("floor", ".json"), "w"), indent=1)
+json.dump(out, open(rf.tagged("floor" + ("_seed%d" % SEED if SEED else ""), ".json"), "w"), indent=1)

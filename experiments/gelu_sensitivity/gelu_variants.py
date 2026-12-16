@@ -58,7 +58,8 @@ def variant_model(kind, **kw):
     return m.SerializeToString()
 
 def run(model_bytes):
-    sess = ort.InferenceSession(model_bytes, providers=["CPUExecutionProvider"]); outs = [o.name for o in sess.get_outputs()]
+    so = ort.SessionOptions(); so.intra_op_num_threads = int(os.environ.get("ORT_THREADS", 0))      # 0 = onnxruntime default
+    sess = ort.InferenceSession(model_bytes, so, providers=["CPUExecutionProvider"]); outs = [o.name for o in sess.get_outputs()]
     T = {"tensor(uint8)": np.uint8, "tensor(float16)": np.float16, "tensor(float)": np.float32}
     st = {i.name: np.zeros(i.shape, T[i.type]) for i in sess.get_inputs() if "next_" + i.name in outs}      # state shapes from the model
     res = []

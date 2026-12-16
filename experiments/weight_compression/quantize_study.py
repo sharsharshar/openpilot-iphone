@@ -60,7 +60,8 @@ def run(fn):
             if w.size < 1024: continue
             wq = fn(w, init.name) if getattr(fn, "needs_name", False) else fn(w)
             m.graph.initializer[i].CopyFrom(numpy_helper.from_array(wq.astype(np.float32), init.name)); n_t += 1; n_el += w.size
-    sess = ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"]); outs = [o.name for o in sess.get_outputs()]
+    so = ort.SessionOptions(); so.intra_op_num_threads = int(os.environ.get("ORT_THREADS", 0))      # 0 = onnxruntime default
+    sess = ort.InferenceSession(m.SerializeToString(), so, providers=["CPUExecutionProvider"]); outs = [o.name for o in sess.get_outputs()]
     T = {"tensor(uint8)": np.uint8, "tensor(float16)": np.float16, "tensor(float)": np.float32}
     st = {i.name: np.zeros(i.shape, T[i.type]) for i in sess.get_inputs() if "next_" + i.name in outs}      # state shapes from the model
     res = []
