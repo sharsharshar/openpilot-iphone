@@ -117,9 +117,14 @@ Per-stage timings (`build_ms`, `predict_ms`, `carry_ms`, `parse_ms`, and `warp_m
 
 ## Experiments
 
-Everything under `experiments/` except `experiments/openpilot_1_0/` was measured on the v0.11.2 model, and its scripts expect that
-model (2576 outputs, the old slice layout, state queues 100 / 96, node names such as `model/sub`). They do not match
-`models/driving_supercombo.onnx` any more. The old model is in the git history (commit 771449a and earlier); their numbers stand for that model only.
+The experiments were first measured on the v0.11.2 model. Repeated on the 1.0 model so far (each RESULTS.md has an
+"openpilot 1.0 model" section next to the old results, and those scripts take the model as a parameter): `real_footage`
+(with `gelu_sensitivity` and `weight_compression`), `ane_variants` and `aneforge`. On the 1.0 model the noise floor is about the same
+size as before, float16 and the exact GELU forms are far below it, the 64-segment GELU is at or near it, 8-bit per-channel weights are
+near it for curvature and above it for acceleration, and per-tensor or lookup-table weights are far above it; all the graph rewrites
+carry over and run in Core ML on a Mac at the shipped package's accuracy. Still measured only on the v0.11.2 model, with scripts that
+expect it (2576 outputs, old slice layout, queues 100 / 96): `phone_errors`, `calibration`, `kernel_fusion`, `tinygrad_metal`,
+`big_model`. The old model is in the git history (commit 771449a and earlier).
 
 - `experiments/ane_probe/`: drives the Neural Engine through Apple's private classes, bypassing Core ML. Also built
   into the app ("Run ANE probe" button, or the `-aneprobe` launch flag). Results so far: on a GitHub Mac (a virtual
