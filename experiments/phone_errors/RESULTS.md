@@ -1678,3 +1678,585 @@ unperturbed |curvature| warm: mean 0.0013 max 0.0067 1/m; steps with |curvature|
 ## Files and how to run (additions)
 `pe_common.py` now takes the frame size and focal lengths from the clip's log (same values as before for the original clip), finds decoded frames in `$RF_SCRATCH` (as before) or `$RF_SCRATCH/phone_errors/frames`, and writes to `$PE_OUT` if set (default `$RF_SCRATCH/phone_errors`). `run_all.py more [case-name-prefix ...]` runs the 33-case set (results `more/<case>.json` and per-step `more/<case>.npz`, plus `more/_base.npz`); `more_report.py NAME=DIR ... [--short-dev] [--headline] [--abs]` prints the tables of this section; `check_images.py` additionally writes `more_views_a.png`, `more_views_b.png` and prints the outside-the-source fractions and the camera-to-camera shifts; `run_clip_pe.sh <clip_dir> <python>` does one clip end to end (decode 600 frames per camera to `phone_errors/frames`, reference check, images, `oob`, the `more` group in two processes, then deletes the decoded frames; peak extra disk about 2.1 GB per camera at 1928x1208). One clip took 10 to 25 minutes on 4 cores shared with other jobs.
 
+
+
+# openpilot 1.0 model
+
+Date of work: 2026-12-17. Measurements only; no design recommendation. This section repeats the "More clips" study (33 cases, six clips) with the openpilot 1.0 small model ("new") and puts it next to the v0.11.2 small model ("old") results above, which are unchanged. Everything here was produced by the scripts in this directory in this session. All limits listed at the top of this file still apply (open loop, one noise draw, no ground truth, float32 ONNX on CPU, none of the clips comes from an iPhone).
+
+## What was run
+- **Models**: new = `new_fp32.onnx` (output length 2580, state queues 132 / 128 rows, `action` output), old = `old_fp32.onnx` (2576, queues 100 / 96). Shapes, output slices and the driving quantities come from the model file through `rf_common` (`load_layout`, `driving_quantities`). Model chosen by `RF_MODEL` and `RF_TAG`, as in `real_footage`.
+- **Driving quantities, new model**: desired curvature and acceleration use the `action` branch, which is what openpilot 1.0 uses (acceleration = `action[1]`, curvature = `action[0] / max(2.5, v_ego)^2`, then the usual smoothing). Every table says "action". The plan-formula values of the same outputs (`curv_plan`, `acc_plan`) are an extra column ("plan formula"); they are what the old model's curvature and acceleration are made of, so they are the like-for-like column. Plan x / y at 10 s, lane and lead probability come from the plan / lane / lead outputs for both models.
+- **Clips, cases, metrics, floor, turn steps**: exactly as in "More clips" (same six clips, first 600 frames re-decoded with ffmpeg, warm steps 100..599, 33 cases, `ctl_noise1` = +-1 grey level noise seed 0 as the noise floor, turn steps = warm steps where the unperturbed run of the model being tested has |desired curvature| > 0.01 1/m). Turn steps of the new model: original 73, gm 239, ram 117 (old model: 77, 205, 114). `tesla`, `toyota3`, `hyundai2` have none. "x floor" = mean change of the case divided by mean change of `ctl_noise1` of the same model, clip and steps.
+- **Old numbers** in the comparison tables are read from the "More clips" tables of this file (3 significant digits). The absolute old values in the "absolute" tables are those multiples times the old floors printed in the same tables (2 digits), so they are good to about 2 percent.
+- onnxruntime 1 thread per process, two processes at a time. The stored references were reproduced with 1 thread, so thread count does not change the outputs here.
+
+## Checks
+1. **Old-model harness reproduces the old study** (original clip, old model, generalised scripts). The reference check: warped frames equal the stored ones (max difference 0), outputs equal the stored `real_reference_fp32_old.npz` (max abs difference 0), second run identical, yardstick 0.00026 1/m / 0.14 m/s^2 / plan y 3.9 m / plan x 9.9 m / inner lane 0.048 / lead 0.033 as printed above. All 62 cases of the first study were re-run (`run_all.py calib focal control onecam timing image`) and `report.py` output for sections 0 to 5 is identical, character for character, to the tables of this file (e.g. `cal_zero` 0.00032 / 0.0018 curvature, 0.49 / 0.95 acceleration; `cal_yaw_+1` 0.00065; `one_narrow` 2e-05; `drop2_skip` 0.0027 / 0.011). The 33 cases of the reduced set were re-run on the old model too: every curvature multiple of the original clip equals the old cross-clip table (32 of 32 rows within 0.6 percent, `wide_grey` 1.77, `one_narrow` 0.428, `drop2_skip` 58.2).
+2. **New model reproduces its stored reference exactly on all six clips**, from re-decoded frames: my warp of all 1200 frames equals `real_reference_fp32.npz` (max difference 0), my model run equals the stored outputs (max abs difference 0, mean 0), a second run is identical, driving quantities identical. Yardstick of the new model against the device's modelV2 (mean abs, warm): original curvature 0.00042, acceleration 0.13, plan y 4.1 m; tesla 0.00046, 0.19, 1.2 m; toyota3 5.0e-05, 0.053, 1.4 m; gm / ram / hyundai2 plan y 9.1 / 6.9 / 0.44 m (no logged action there). These equal `real_footage/RESULTS.md` "Result 1".
+3. **Perturbations do what their names say** (`check_images.py` on all six clips; PNGs not in the repo; I looked at `calib_narrow_view.png` and `more_views_a.png` of `gm` and `more_views_b.png` of `ram`). Measured image shift in the narrow model view, from pixel content, frames 100 / 300 / 500: pitch +2 deg moves content 32 rows down, pitch -2 deg 32 rows up, yaw +2 deg 32 columns left, on every clip and frame where the search was not confused (predicted 31.8 to 32.2 rows, 31.8 to 31.9 columns; the other component of each printed pair is an unconstrained search and is noise); roll +2 deg predicted under 4 px, measured within 7 px. In the PNGs: the wide view built from narrow pixels (`one_narrow`) is a central band of the scene with smeared edge pixels (fraction outside the source: gm 0.538, ram 0.591, toyota3 0.494, hyundai2 0.474, tesla 0.005, original 0.000); the narrow view built from wide pixels (`one_wide`) is a blurry upsampled scene; the iOS recipe on wide frames shows the fisheye frame with the dashboard, on narrow frames of the tici clips a magnified view; the frozen half shows frame 0 and the grey half is flat (frozen / grey are `np.repeat(x[:1])` / `np.full(128)`). The camera-to-camera shifts printed by `check_images.py` are identical to the table in "More clips" (e.g. gm (-32, 20), (-32, 14), (-32, 16) and (20, -6), (22, -6), (20, -8)), as expected: they do not depend on the model.
+
+## Old findings against the new model (verdicts)
+Cells are "old -> new" as multiples of each model's own noise floor, curvature unless said otherwise, clips in the order original, tesla, gm, toyota3, ram, hyundai2. "Holds / weaker / stronger / reversed" are about the size of the effect on the new model compared with the old model, with my cut-offs: holds = within about 30 percent or the same reading; weaker / stronger = clearly smaller / larger on most clips; mixed = both directions across clips. Full tables follow after this list.
+
+1. **Lag by 2 frames, or a 5 percent focal error, of the wide input alone is at the floor: HOLDS.** New 0.15 to 1.19 times the floor over every metric (curvature, acceleration, plan x and y at 10 s, lane, lead) on all six clips; old 0.16 to 1.37. Curvature: `wide_lag2` 0.26 -> 0.24, 0.61 -> 0.22, 0.93 -> 0.75, 0.45 -> 0.41, 1.37 -> 0.67, 0.99 -> 1.11. On the turn steps of `gm` / `ram` (curvature): 0.77 / 1.43 -> 0.70 / 0.73.
+2. **Removing the wide input (frozen or grey) is measurable but small: HOLDS in size; the multiples are weaker for grey on four clips.** Curvature, frozen: 1.01, 3.73, 4.85, 2.02, 3.33, 3.45 -> 0.70, 3.12, 4.72, 2.78, 2.51, 3.10. Grey: 1.77, 8.65, 6.52, 5.95, 6.45, 5.82 -> 3.39, 2.07, 3.89, 3.57, 3.25, 8.40 (stronger on original and hyundai2, weaker on the other four). Acceleration, frozen 2.1 to 6.8 -> 1.7 to 8.2; grey 4.4 to 7.4 -> 1.9 to 5.8. On turn steps of `gm` / `ram` (new, action): frozen 0.0020 / 0.00094 1/m (5.2 / 2.6 x floor), grey 0.0016 / 0.0013 1/m (4.2 / 3.5 x), against old 0.0018 / 0.0008 (5.9 / 3.3) and 0.0020 / 0.0016 (6.6 / 6.6). Mean |reference curvature| on those steps is 0.050 / 0.039 1/m (new), so removal changes curvature by 2 to 4 percent of it, as before. Removing the NARROW input still gives about -100 percent of the turn curvature (signed table below) and is 25 / 42 (frozen) and 31 / 30 (grey) times the effect of removing the wide input on `gm` / `ram` turn steps in curvature (old: about 30).
+3. **The narrow input is what the model uses: HOLDS.** `narrow_frozen` / `narrow_grey` curvature 18 to 109 times the floor (old 33 to 182; weaker on tesla 33 -> 22 / 18 and ram 180 -> 99 / 95, equal on the others); acceleration 17 to 172 (old 22 to 80). `narrow_lag2` 2.4 to 12 (old 4.3 to 12). Focal error on the narrow input alone equals both cameras (`foc_narrow_*` / `foc_both_*` curvature ratio 0.95 to 1.03 on all clips).
+4. **Wide input built from narrow-camera pixels (`one_narrow`) is small: HOLDS, weaker on four clips.** Curvature 0.43, 2.62, 4.64, 1.10, 3.51, 2.11 -> 0.64, 1.56, 2.54, 1.47, 1.68, 2.57. Acceleration 0.74 to 3.2 (old 1.2 to 4.7). Turn steps `gm` / `ram`: 3.8 / 3.7 -> 2.5 / 1.75. This is the same replicated-edge situation as before (47 to 59 percent of the wide view on the tici / tizi clips).
+5. **Narrow input built from wide-camera pixels (`one_wide`): MIXED.** Curvature, as multiple of the floor: 6.1, 53, 14, 41, 19, 35 -> 6.1, 61, 26, 292, 12, 218. Relative to `cal_zero` on the same clip: old 0.91, 0.45, 1.05, 1.58, 0.96, 2.15 -> new 0.43, 0.43, 0.83, 3.94, 0.87, 25. So it holds (0.4 to 0.9 of `cal_zero`, a little weaker) on four clips and is stronger on `toyota3` and `hyundai2`. Absolute curvature change: toyota3 0.00016 -> 0.0012 1/m, hyundai2 0.00085 -> 0.0045 (old derived -> new); hyundai2 also has the smallest logged calibration, so its `cal_zero` is small (new 0.00018 1/m). Acceleration 10 to 36 (old 12.5 to 35): holds. On `gm` / `ram` turn steps: 12 / 16 -> 22 / 7.6.
+6. **One camera in both inputs, the iOS app's recipe.**
+   - `ios_narrowsrc_truef` (rpy 0, true focal) equals `cal_zero`: HOLDS. Curvature ratio 1.04, 0.99, 0.90, 0.94, 0.97, 1.13 (old 1.03, 0.98, 0.98, 1.01, 0.98, 1.02); acceleration ratio 0.95 to 1.03 (old 0.89 to 1.1).
+   - Assumed 63 degree focal length against the true one (`ios_narrowsrc` / `ios_narrowsrc_truef`), curvature: mici clips 1.03, 0.97 (old 1.12, 1.01): HOLDS, harmless. tici / tizi clips (gm, toyota3, ram, hyundai2) 1.09, 1.06, 1.69, 2.60 (old 5.65, 3.78, 4.01, 1.65): WEAKER in curvature (1.1 to 2.6 times against 1.7 to 5.6). Acceleration 2.09, 2.55, 1.60, 0.96 (old 3.12, 1.68, 2.79, 0.64): mixed. Plan x at 10 s 3.4, 50, 3.1, 10.6 (old 1.9, 10, 3.4, 3.9): STRONGER on toyota3 and hyundai2. In absolute terms the iOS recipe on narrow frames moves curvature by 0.00072 1/m on original, 0.0069 tesla, 0.0071 gm, 0.00031 toyota3, 0.0024 ram, 0.00052 hyundai2.
+   - `ios_widesrc` (K wrong by 2.6 to 2.8 on wide frames): curvature 44, 25, 78, 70, 130, 38 -> 30, 14, 51, 123, 31, 90: mixed.
+7. **Yaw error: curvature offset of opposite sign to the yaw offset: HOLDS. Negative yaw offset larger than positive: gone. Size: STRONGER on four of six clips.**
+   - Sign: mean signed curvature change is opposite to the offset on all six clips for +-1 and +-2 degrees (new, action: yaw +1 / -1 degree -1.6e-3 / +1.2e-3 on original, -2.9e-3 / +4.3e-3 tesla, -2.6e-3 / +2.7e-3 gm, -8.9e-4 / +1.1e-3 toyota3, -1.1e-3 / +1.4e-3 ram, -2.4e-3 / +2.1e-3 hyundai2).
+   - Asymmetry: old, negative offset 1.5 to 3.7 times the positive one at +-2 degrees; new 1.03 (gm), 1.10 (ram), 1.02 (hyundai2), 1.25 (toyota3), 1.36 (tesla), 0.94 (original) times.
+   - Size, curvature +1 / -1 degree: 13.7 / 17.5 -> 33 / 25 (original), 69 / 72 -> 57 / 85 (tesla), 8.6 / 10.5 -> 13.4 / 12.9 (gm), 36 / 66 -> 210 / 264 (toyota3), 17 / 17.5 -> 13.2 / 14.4 (ram), 34 / 69 -> 114 / 104 (hyundai2). Absolute mean change for +1 degree (old derived -> new): 0.00064 -> 0.0016, 0.0018 -> 0.0029, 0.0016 -> 0.0031, 0.00014 -> 0.00089, 0.0011 -> 0.0014, 0.00081 -> 0.0024 1/m: 1.3 to 6.3 times larger in the new model. At +-2 degrees: 16 / 30 -> 80 / 76 (original), 108 / 162 -> 150 / 205, 10 / 18.5 -> 30.5 / 30, 72 / 120 -> 436 / 542, 21 / 30 -> 30 / 31, 39 / 122 -> 264 / 269.
+   - On turn steps `gm` / `ram` (+1 / -1 degree): 5.5 / 5.8 and 3.3 / 3.3 (old 5.5 / 5.2 and 7.0 / 6.2).
+   - Acceleration for +-1 degree yaw: 1.9 to 36 (old 3.2 to 23). The plan-formula curvature of the new model is far more sensitive to yaw than the action curvature (+1 degree: 35 to 1110 times its own floor).
+8. **Pitch error.**
+   - Curvature magnitude: HOLDS. +1 / -1 degree: 2.4 to 22 / 3.5 to 15 times the floor (old 4.0 to 20 / 2.6 to 10).
+   - Desired acceleration, positive-versus-negative asymmetry: REVERSED / gone. Old, ratio of the change for +1 degree to that for -1 degree: 6.3, 3.9, 0.78, 10.5, 6.2, 2.5. New: 0.73, 1.28, 0.71, 1.75, 1.01, 1.53 (+-2 degrees: old 3.1, 4.2, 1.2, 10.9, 5.4, 2.3; new 0.61, 0.95, 0.61, 2.03, 0.60, 1.01). Signed acceleration change is now symmetric in size and opposite in sign: pitch +1 / -1 degree gives -0.13 / +0.18 m/s^2 (original), -0.21 / +0.17 (tesla), -0.035 / +0.083 (gm), -0.19 / +0.11 (toyota3), -0.10 / +0.14 (ram), -0.12 / +0.071 (hyundai2). The plan-formula acceleration of the new model has no asymmetry either (+1 / -1 ratio 0.62 to 2.0).
+   - Absolute acceleration change for +1 degree fell from (derived) 0.13 to 0.73 m/s^2 to 0.07 to 0.21; for -1 degree it is 0.09 to 0.18 (old 0.07 to 0.17), so it is WEAKER for positive pitch, equal for negative.
+   - Plan x at 10 s for +1 degree pitch: 26, 20, 6.7, 97, 25, 10 -> 2.2, 2.8, 4.8, 3.6, 1.7, 7.5 times the floor: WEAKER (the old "positive pitch moves plan x a lot" is gone).
+9. **Half resolution (`img_down2`) is near the floor: HOLDS.** Curvature 1.24, 3.84, 1.81, 3.04, 1.98, 2.43 -> 1.53, 1.52, 1.96, 2.70, 1.36, 3.13; acceleration 1.8 to 3.2 -> 1.6 to 5.2 (toyota3 5.2 is above the old range, its acceleration floor is 0.0014 m/s^2); turn steps (curvature, original / gm / ram) 0.62 / 1.59 / 1.82 -> 1.17 / 1.95 / 1.40.
+10. **Running the model every other frame (`drop2_skip`) is large: HOLDS, STRONGER on four clips.** Curvature 58, 25, 69, 59, 80, 23 -> 106, 33, 67, 84, 60, 70; acceleration 25 to 134 -> 32 to 160; absolute curvature change on original 0.0027 -> 0.0050 1/m. The held outputs include plain staleness, as before. `drop5_repeat` (every 5th input repeated): WEAKER in curvature, 7.6, 4.0, 12, 9.0, 15, 6.1 -> 4.7, 1.7, 7.5, 4.8, 5.2, 6.2; acceleration 3.4 to 7.6 -> 2.3 to 10.1 (mixed).
+11. **Other rows.** Roll +2 degrees, curvature 2.7 to 10.5 -> 3.7 to 8.2 (holds). Focal error 5 percent on both cameras 3.2 to 7.9 -> 2.0 to 6.1 (weaker; acceleration 2.6 to 21, toyota3 19 to 21 because of its tiny floor). `cal_zero` (no calibration) curvature 6.7, 118, 13, 26, 19.5, 16.5 -> 14, 143, 31, 74, 14, 8.7 (original, gm, toyota3 about 2 to 3 times larger; ram, hyundai2 0.5 to 0.7 times); acceleration 34, 25, 13.5, 30, 16, 20 -> 8.9, 22, 28, 71, 40, 29 (mixed). The size of `cal_zero` depends on the angles each clip's calibration holds (see the clips table above).
+12. **Wide input matters more in turns?** No consistent amplification, as before: for the new model the ratio to the floor is about the same on turn steps and on all steps for the wide cases (`wide_frozen` curvature gm 5.2 turn / 4.7 all, ram 2.6 / 2.5; `wide_grey` 4.2 / 3.9 and 3.5 / 3.3).
+
+## Not like-for-like: the plan formula
+The plan-formula curvature of the new model (same outputs, old formula) reacts much more to calibration and camera errors than the action curvature, in multiples of its own floor: `cal_zero` 31 to 1520 times (action 8.7 to 143), `cal_yaw_+1` 35 to 1110 (action 13 to 210), `one_wide` 29 to 1650 (action 6 to 292). For wide-input removal, `one_narrow`, lag and half resolution it stays within about a factor 2 of the action curvature (`wide_frozen` 0.70 to 2.9, `wide_grey` 1.5 to 4.1, `one_narrow` 0.6 to 2.2, `img_down2` 1.5 to 2.8). Plan-formula acceleration is close to the action acceleration for most wide-input cases (`wide_grey` 2.6 to 5.7 against 1.9 to 5.8) and lower for pitch (+1 degree 3.2 to 19 against 10.5 to 137). I did not investigate why.
+
+## Things to read with care
+- `toyota3` drives at 30 m/s: the new model's curvature is `action[0] / v^2`, so its floor is 4.2e-6 1/m (acceleration floor 0.0014 m/s^2). Multiples there are large (yaw +1 degree 210, `one_wide` 292) while the absolute changes (0.00089, 0.0012 1/m) are of the size of the other clips. The ranges "0.4 to 292" in the tables are driven by that clip.
+- Ratios between 1 and 3 are inside the floor (`ctl_yaw_+0.1` is 1.9 to 10 times `ctl_noise1` in curvature on the new model, 2.0 to 9.1 on the old).
+- Turn-step statistics use 73, 239, 117 adjacent steps; the turn mask uses each model's own reference curvature, so the old and new turn sets differ.
+
+## Tables
+Mean |change| of each case as a multiple of the clip's own `ctl_noise1` mean change (new model). The first row is the floor in absolute units. Curvature and acceleration are the action branch; the plan-formula versions follow. Generated by `more_report.py ... --headline`.
+
+
+**curvature 1/m**, mean |change| / mean |change| of `ctl_noise1` (floor in the first row, absolute)
+
+| case | original | tesla | gm | toyota3 | ram | hyundai2 | original turn steps | gm turn steps | ram turn steps |
+|---|---|---|---|---|---|---|---|---|---|
+| floor (ctl_noise1), absolute | 4.8e-05 | 5e-05 | 0.00023 | 4.2e-06 | 0.0001 | 2.1e-05 | 0.00016 | 0.00039 | 0.00037 |
+| ctl_yaw_+0.1 | 2.18 | 5.35 | 2 | 10 | 1.87 | 7.61 | 0.621 | 1.59 | 1.28 |
+| cal_zero | 14.1 | 143 | 31.1 | 74.1 | 14.3 | 8.66 | 4.71 | 20.3 | 9.12 |
+| cal_yaw_+1 | 33.1 | 57.4 | 13.4 | 210 | 13.2 | 114 | 8.62 | 5.46 | 3.33 |
+| cal_yaw_-1 | 24.6 | 85.3 | 12.9 | 264 | 14.4 | 104 | 8.11 | 5.79 | 3.25 |
+| cal_yaw_+2 | 80.5 | 150 | 30.5 | 436 | 29.9 | 264 | 28.1 | 12.5 | 6.86 |
+| cal_yaw_-2 | 75.7 | 205 | 30 | 542 | 31.3 | 269 | 20.4 | 10.4 | 6.7 |
+| cal_pitch_+1 | 2.37 | 4.51 | 8.52 | 21.9 | 6.49 | 7.46 | 1.04 | 9.44 | 6.96 |
+| cal_pitch_-1 | 3.49 | 15 | 12.1 | 10.1 | 5.11 | 11 | 1.72 | 14.1 | 5.54 |
+| cal_pitch_+2 | 2.72 | 6.14 | 18.3 | 28.2 | 15.8 | 9.56 | 1.58 | 20.8 | 17.5 |
+| cal_pitch_-2 | 3.67 | 25 | 15.3 | 13.6 | 7.57 | 14.2 | 2.15 | 17.2 | 8.18 |
+| cal_roll_+2 | 4.3 | 5.15 | 5.64 | 8.15 | 3.68 | 6.79 | 2.53 | 5.65 | 3.45 |
+| foc_both_+5 | 2.03 | 3.94 | 4.64 | 6.07 | 3.45 | 5.87 | 1.15 | 4.95 | 3.37 |
+| foc_both_-5 | 1.99 | 3.96 | 3.93 | 5.19 | 2.95 | 5.19 | 1.5 | 4.06 | 2.98 |
+| foc_wide_+5 | 0.283 | 0.399 | 0.818 | 0.422 | 0.525 | 1.17 | 0.26 | 0.812 | 0.557 |
+| foc_wide_-5 | 0.246 | 0.405 | 0.743 | 0.382 | 0.58 | 1.09 | 0.164 | 0.721 | 0.611 |
+| wide_lag2 | 0.244 | 0.221 | 0.745 | 0.412 | 0.669 | 1.11 | 0.195 | 0.701 | 0.726 |
+| wide_frozen | 0.695 | 3.12 | 4.72 | 2.78 | 2.51 | 3.1 | 0.65 | 5.2 | 2.56 |
+| wide_grey | 3.39 | 2.07 | 3.89 | 3.57 | 3.25 | 8.4 | 3.66 | 4.16 | 3.5 |
+| one_narrow | 0.637 | 1.56 | 2.54 | 1.47 | 1.68 | 2.57 | 0.418 | 2.47 | 1.75 |
+| narrow_lag2 | 4.36 | 2.42 | 6.96 | 4.71 | 5.56 | 12 | 2.39 | 6.93 | 5.6 |
+| narrow_frozen | 70 | 22.1 | 108 | 76.8 | 99.2 | 70.5 | 77.2 | 128 | 109 |
+| narrow_grey | 68.1 | 18.4 | 109 | 96.4 | 94.9 | 72 | 73.4 | 128 | 105 |
+| one_wide | 6.06 | 61.2 | 25.9 | 292 | 12.4 | 218 | 2.73 | 21.8 | 7.61 |
+| ios_narrowsrc | 15.1 | 137 | 30.3 | 74.5 | 23.3 | 25.4 | 4.92 | 20.4 | 18.6 |
+| ios_narrowsrc_truef | 14.7 | 142 | 27.8 | 70 | 13.8 | 9.74 | 5.1 | 17.2 | 8.29 |
+| drop5_repeat | 4.72 | 1.74 | 7.53 | 4.78 | 5.24 | 6.25 | 4.47 | 8.27 | 5.33 |
+| drop2_skip | 106 | 33 | 66.8 | 83.6 | 60 | 69.5 | 88.3 | 70.9 | 55.8 |
+| img_down2 | 1.53 | 1.52 | 1.96 | 2.7 | 1.36 | 3.13 | 1.17 | 1.95 | 1.4 |
+
+**desired accel m/s^2**, mean |change| / mean |change| of `ctl_noise1` (floor in the first row, absolute)
+
+| case | original | tesla | gm | toyota3 | ram | hyundai2 | original turn steps | gm turn steps | ram turn steps |
+|---|---|---|---|---|---|---|---|---|---|
+| floor (ctl_noise1), absolute | 0.013 | 0.0094 | 0.0067 | 0.0014 | 0.011 | 0.0048 | 0.016 | 0.0079 | 0.017 |
+| ctl_yaw_+0.1 | 1.06 | 0.979 | 1.57 | 7.53 | 1.05 | 3.03 | 0.456 | 1.26 | 0.651 |
+| cal_zero | 8.87 | 21.7 | 27.9 | 71.3 | 39.7 | 28.8 | 2.31 | 18.7 | 26.7 |
+| cal_yaw_+1 | 1.99 | 1.87 | 5.11 | 12.6 | 5.65 | 4.6 | 0.804 | 4.73 | 3.74 |
+| cal_yaw_-1 | 2.48 | 4.3 | 3.55 | 35.7 | 3.73 | 7.56 | 1.28 | 2.74 | 2.03 |
+| cal_yaw_+2 | 2.73 | 3.25 | 10 | 14.3 | 7.73 | 8.32 | 3.32 | 10.3 | 5.72 |
+| cal_yaw_-2 | 2.46 | 4.9 | 6.67 | 85.8 | 6.29 | 14.4 | 2.38 | 4.81 | 4.58 |
+| cal_pitch_+1 | 10.6 | 22.9 | 10.5 | 136 | 13.4 | 29.6 | 4.64 | 6.55 | 3.21 |
+| cal_pitch_-1 | 14.5 | 17.9 | 14.7 | 77.9 | 13.2 | 19.3 | 5.95 | 7.6 | 9.42 |
+| cal_pitch_+2 | 10.8 | 24.4 | 13.7 | 172 | 11 | 24 | 5.5 | 10.4 | 5.6 |
+| cal_pitch_-2 | 17.7 | 25.7 | 22.4 | 84.8 | 18.3 | 23.8 | 10.8 | 14.3 | 7.48 |
+| cal_roll_+2 | 2.82 | 2.94 | 6.74 | 11.5 | 5.15 | 3.53 | 1.99 | 8.33 | 8.96 |
+| foc_both_+5 | 2.66 | 2.53 | 5.88 | 19 | 5.37 | 5.02 | 2.32 | 4.81 | 3.57 |
+| foc_both_-5 | 3.93 | 2.94 | 4.83 | 21.4 | 9.59 | 5.26 | 2.16 | 3.56 | 5.44 |
+| foc_wide_+5 | 0.247 | 0.289 | 1.07 | 0.49 | 0.612 | 0.904 | 0.234 | 1.13 | 0.725 |
+| foc_wide_-5 | 0.187 | 0.343 | 0.883 | 0.7 | 0.624 | 0.714 | 0.293 | 0.814 | 0.976 |
+| wide_lag2 | 0.153 | 0.163 | 0.513 | 0.412 | 0.772 | 0.567 | 0.156 | 0.666 | 1.39 |
+| wide_frozen | 1.68 | 2.24 | 3.42 | 8.2 | 2.04 | 5.57 | 1.33 | 3.62 | 1.64 |
+| wide_grey | 3.14 | 1.87 | 4.25 | 5.77 | 4.16 | 4.86 | 0.543 | 3.39 | 7.2 |
+| one_narrow | 0.738 | 1.73 | 3.23 | 2.24 | 2.83 | 1.76 | 0.91 | 3.26 | 3.07 |
+| narrow_lag2 | 1.57 | 1.79 | 5.79 | 4.48 | 3.26 | 3.61 | 1.22 | 5.59 | 4.46 |
+| narrow_frozen | 17.4 | 85 | 87.6 | 115 | 105 | 50.8 | 10.3 | 77.6 | 71.9 |
+| narrow_grey | 19.6 | 85.6 | 84.5 | 172 | 103 | 43.6 | 12.3 | 74.1 | 71.9 |
+| one_wide | 10.2 | 36.4 | 26 | 20.1 | 27.8 | 28.3 | 8.85 | 13.9 | 7.09 |
+| ios_narrowsrc | 7.84 | 19.6 | 54.9 | 180 | 61 | 27.7 | 3.41 | 47.3 | 44.1 |
+| ios_narrowsrc_truef | 8.95 | 22.3 | 26.3 | 70.9 | 38.1 | 28.8 | 2.92 | 17.5 | 24 |
+| drop5_repeat | 2.28 | 5.72 | 7.69 | 3.85 | 7.56 | 10.1 | 2.06 | 6.7 | 3.25 |
+| drop2_skip | 32.2 | 130 | 119 | 109 | 33.5 | 160 | 31.7 | 76.1 | 15.6 |
+| img_down2 | 1.78 | 2.59 | 1.55 | 5.19 | 2.1 | 2.06 | 1.09 | 1.35 | 1.52 |
+
+**curvature, plan formula 1/m**, mean |change| / mean |change| of `ctl_noise1` (floor in the first row, absolute)
+
+| case | original | tesla | gm | toyota3 | ram | hyundai2 | original turn steps | gm turn steps | ram turn steps |
+|---|---|---|---|---|---|---|---|---|---|
+| floor (ctl_noise1), absolute | 3.6e-05 | 1.9e-05 | 0.00016 | 3.4e-06 | 0.0001 | 1.7e-05 | 0.00011 | 0.00027 | 0.00039 |
+| ctl_yaw_+0.1 | 1.73 | 2.47 | 2.17 | 4.84 | 1.41 | 4.49 | 1.05 | 2.17 | 1.21 |
+| cal_zero | 81.5 | 1.52e+03 | 89.9 | 478 | 42.8 | 30.9 | 14.7 | 42.5 | 13 |
+| cal_yaw_+1 | 158 | 315 | 43.1 | 1.11e+03 | 35.1 | 488 | 20.2 | 9.49 | 3.57 |
+| cal_yaw_-1 | 38.1 | 651 | 17.2 | 1.08e+03 | 38.7 | 215 | 10.6 | 5.49 | 4.56 |
+| cal_yaw_+2 | 358 | 1.3e+03 | 108 | 2.2e+03 | 93.3 | 1.06e+03 | 98.3 | 25.2 | 10.5 |
+| cal_yaw_-2 | 272 | 1.81e+03 | 86.7 | 2.22e+03 | 91.1 | 866 | 66.7 | 20 | 13.3 |
+| cal_pitch_+1 | 29.9 | 221 | 4.71 | 67 | 3.3 | 34.2 | 14.2 | 3.87 | 2.4 |
+| cal_pitch_-1 | 22.3 | 164 | 9.05 | 32.1 | 5.27 | 56.5 | 2.62 | 5.99 | 3.2 |
+| cal_pitch_+2 | 41.2 | 264 | 9.24 | 51.4 | 6.3 | 44.3 | 22.8 | 5.67 | 3.73 |
+| cal_pitch_-2 | 31.4 | 274 | 15.6 | 34.1 | 6.93 | 80.3 | 5.38 | 11.9 | 3.58 |
+| cal_roll_+2 | 2.44 | 3.02 | 4.68 | 4.68 | 2.75 | 5.22 | 1.76 | 5.03 | 2.7 |
+| foc_both_+5 | 3.92 | 3.42 | 5.91 | 6.38 | 4.15 | 5.8 | 3.77 | 6.32 | 4.15 |
+| foc_both_-5 | 4.59 | 3.68 | 6.85 | 7.18 | 5.04 | 6.23 | 4.41 | 7.46 | 4.39 |
+| foc_wide_+5 | 0.276 | 0.425 | 0.759 | 0.452 | 0.487 | 1.02 | 0.288 | 0.742 | 0.48 |
+| foc_wide_-5 | 0.257 | 0.476 | 0.709 | 0.468 | 0.523 | 1.05 | 0.229 | 0.717 | 0.519 |
+| wide_lag2 | 0.321 | 0.283 | 0.791 | 0.452 | 0.631 | 1.09 | 0.266 | 0.792 | 0.636 |
+| wide_frozen | 0.695 | 1.69 | 2.59 | 1.68 | 1.61 | 2.94 | 0.703 | 2.7 | 1.56 |
+| wide_grey | 1.66 | 1.52 | 3.02 | 2.79 | 1.64 | 4.14 | 1.75 | 3.13 | 1.58 |
+| one_narrow | 0.594 | 0.942 | 2.18 | 0.865 | 1.18 | 1.93 | 0.496 | 2.26 | 1.16 |
+| narrow_lag2 | 6.41 | 5.27 | 13.1 | 7.85 | 7.45 | 20.3 | 3.71 | 13 | 6.7 |
+| narrow_frozen | 85.1 | 37.5 | 147 | 93.2 | 105 | 62.3 | 103 | 171 | 111 |
+| narrow_grey | 79.6 | 37.3 | 149 | 216 | 104 | 62.4 | 94 | 172 | 110 |
+| one_wide | 41.2 | 757 | 40.6 | 1.65e+03 | 28.6 | 823 | 9.74 | 19.3 | 10.1 |
+| ios_narrowsrc | 86.9 | 1.54e+03 | 143 | 755 | 59.6 | 51.5 | 15.1 | 88.6 | 22.1 |
+| ios_narrowsrc_truef | 81.7 | 1.54e+03 | 88.6 | 457 | 45.1 | 31.1 | 13.9 | 43.1 | 15.2 |
+| drop5_repeat | 7.12 | 4.56 | 17.6 | 7.67 | 9.22 | 10.1 | 7.84 | 19.5 | 9.28 |
+| drop2_skip | 82.6 | 46.9 | 74.6 | 91.1 | 43.5 | 58.2 | 94.5 | 77 | 41.2 |
+| img_down2 | 1.45 | 2.28 | 2.18 | 2.66 | 1.78 | 2.76 | 1.09 | 2.26 | 1.75 |
+
+**desired accel, plan formula m/s^2**, mean |change| / mean |change| of `ctl_noise1` (floor in the first row, absolute)
+
+| case | original | tesla | gm | toyota3 | ram | hyundai2 | original turn steps | gm turn steps | ram turn steps |
+|---|---|---|---|---|---|---|---|---|---|
+| floor (ctl_noise1), absolute | 0.022 | 0.0092 | 0.0085 | 0.0025 | 0.022 | 0.0071 | 0.026 | 0.011 | 0.021 |
+| ctl_yaw_+0.1 | 1 | 1.36 | 1.55 | 1.97 | 0.757 | 2.79 | 0.616 | 0.995 | 0.917 |
+| cal_zero | 3.89 | 9.04 | 9.04 | 13.5 | 10.6 | 15.9 | 1.16 | 7.65 | 13.8 |
+| cal_yaw_+1 | 1.94 | 3.53 | 5.61 | 8.81 | 3.31 | 4.31 | 0.672 | 3.24 | 4.91 |
+| cal_yaw_-1 | 2.17 | 3.83 | 4.42 | 9.05 | 2.44 | 4.99 | 2.19 | 3.17 | 2.01 |
+| cal_yaw_+2 | 3.21 | 4.74 | 8.64 | 11.2 | 3.69 | 5.26 | 1.89 | 6.43 | 7.15 |
+| cal_yaw_-2 | 3.04 | 5.22 | 7.61 | 15.6 | 3.18 | 7.97 | 3.33 | 5.3 | 4.14 |
+| cal_pitch_+1 | 3.15 | 5.02 | 10 | 18.8 | 7.42 | 16.2 | 2.29 | 6.77 | 4.19 |
+| cal_pitch_-1 | 5.19 | 4.58 | 7.03 | 15.8 | 3.73 | 14 | 3.73 | 5.63 | 5.59 |
+| cal_pitch_+2 | 4 | 7.2 | 11.6 | 17.3 | 7.15 | 19.4 | 3.06 | 10.7 | 6.13 |
+| cal_pitch_-2 | 5.51 | 5.8 | 6.94 | 20.9 | 3.92 | 16.4 | 2.16 | 6.27 | 3.11 |
+| cal_roll_+2 | 2.08 | 3.39 | 4.35 | 4.46 | 2.99 | 4.07 | 1.94 | 4.14 | 7.26 |
+| foc_both_+5 | 2.74 | 5.11 | 4.33 | 4.18 | 4.74 | 6.3 | 2.88 | 3.45 | 4.53 |
+| foc_both_-5 | 2.3 | 6.8 | 3.98 | 4.09 | 4.9 | 6.84 | 1.82 | 2.52 | 4.79 |
+| foc_wide_+5 | 0.19 | 0.38 | 0.965 | 0.423 | 0.435 | 0.955 | 0.247 | 0.789 | 0.854 |
+| foc_wide_-5 | 0.177 | 0.507 | 0.921 | 0.605 | 0.414 | 0.834 | 0.218 | 0.77 | 0.926 |
+| wide_lag2 | 0.153 | 0.297 | 0.664 | 0.412 | 0.534 | 0.707 | 0.151 | 0.714 | 1.29 |
+| wide_frozen | 1.09 | 2.45 | 3.36 | 2.45 | 1.18 | 5.06 | 1.38 | 3.17 | 2.01 |
+| wide_grey | 2.6 | 3.39 | 3.94 | 5.68 | 2.76 | 4.68 | 0.783 | 3.07 | 7.17 |
+| one_narrow | 0.418 | 1.73 | 2.91 | 1.37 | 1.84 | 1.68 | 0.485 | 2.99 | 2.66 |
+| narrow_lag2 | 1.67 | 2.64 | 5.52 | 3.34 | 2.17 | 6.9 | 1.44 | 5.17 | 4.28 |
+| narrow_frozen | 14.4 | 90.5 | 71.7 | 45.2 | 56.6 | 42.4 | 14 | 58.4 | 63.5 |
+| narrow_grey | 11.3 | 100 | 65.8 | 78.9 | 56.7 | 37.4 | 15.6 | 51 | 63.5 |
+| one_wide | 5.91 | 12.7 | 17.2 | 15.2 | 12 | 26.6 | 6.27 | 15.5 | 7.7 |
+| ios_narrowsrc | 4.38 | 10.5 | 28.6 | 36.8 | 27.8 | 27.3 | 2.02 | 28.3 | 33.3 |
+| ios_narrowsrc_truef | 3.95 | 9.35 | 8.96 | 14.7 | 10.3 | 16.3 | 1.49 | 8.07 | 11.7 |
+| drop5_repeat | 3.89 | 12.1 | 12.6 | 19.1 | 5.27 | 13.2 | 2.91 | 9.11 | 3.96 |
+| drop2_skip | 19.8 | 179 | 117 | 70.9 | 35.5 | 131 | 18.4 | 75.6 | 20.2 |
+| img_down2 | 1.1 | 2.88 | 1.96 | 2.9 | 1.21 | 2.26 | 0.913 | 1.51 | 1.33 |
+
+Old model next to new model (generated by `compare_old_new.py`). Cells: old -> new (action), and for curvature and acceleration the new model's plan-formula multiple in brackets. Lane and lead tables are produced by the script too and not copied here.
+
+**curvature 1/m, all warm steps**
+
+| case | original | tesla | gm | toyota3 | ram | hyundai2 |
+|---|---|---|---|---|---|---|
+| ctl_pitch_+0.1 | 1.31 -> 1.32 (plan 1.69) | 3.13 -> 1.53 (plan 1.71) | 2.25 -> 2.32 (plan 2.52) | 3.32 -> 2.64 (plan 3.48) | 2.74 -> 1.77 (plan 1.77) | 3.42 -> 4.3 (plan 3.67) |
+| ctl_yaw_+0.1 | 2.16 -> 2.18 (plan 1.73) | 7.44 -> 5.35 (plan 2.47) | 1.95 -> 2 (plan 2.17) | 9.11 -> 10 (plan 4.84) | 2.81 -> 1.87 (plan 1.41) | 6.2 -> 7.61 (plan 4.49) |
+| cal_zero | 6.68 -> 14.1 (plan 81.5) | 118 -> 143 (plan 1.52e+03) | 13.2 -> 31.1 (plan 89.9) | 25.7 -> 74.1 (plan 478) | 19.5 -> 14.3 (plan 42.8) | 16.5 -> 8.66 (plan 30.9) |
+| cal_yaw_+1 | 13.7 -> 33.1 (plan 158) | 68.9 -> 57.4 (plan 315) | 8.61 -> 13.4 (plan 43.1) | 35.6 -> 210 (plan 1.11e+03) | 17.2 -> 13.2 (plan 35.1) | 33.9 -> 114 (plan 488) |
+| cal_yaw_-1 | 17.5 -> 24.6 (plan 38.1) | 71.9 -> 85.3 (plan 651) | 10.5 -> 12.9 (plan 17.2) | 65.9 -> 264 (plan 1.08e+03) | 17.5 -> 14.4 (plan 38.7) | 68.6 -> 104 (plan 215) |
+| cal_yaw_+2 | 16.3 -> 80.5 (plan 358) | 108 -> 150 (plan 1.3e+03) | 10.1 -> 30.5 (plan 108) | 72.4 -> 436 (plan 2.2e+03) | 21.3 -> 29.9 (plan 93.3) | 38.7 -> 264 (plan 1.06e+03) |
+| cal_yaw_-2 | 29.8 -> 75.7 (plan 272) | 162 -> 205 (plan 1.81e+03) | 18.5 -> 30 (plan 86.7) | 120 -> 542 (plan 2.22e+03) | 30.3 -> 31.3 (plan 91.1) | 122 -> 269 (plan 866) |
+| cal_pitch_+1 | 3.98 -> 2.37 (plan 29.9) | 10.7 -> 4.51 (plan 221) | 5.07 -> 8.52 (plan 4.71) | 15.2 -> 21.9 (plan 67) | 7.28 -> 6.49 (plan 3.3) | 20.4 -> 7.46 (plan 34.2) |
+| cal_pitch_-1 | 2.61 -> 3.49 (plan 22.3) | 7.45 -> 15 (plan 164) | 5.22 -> 12.1 (plan 9.05) | 6.67 -> 10.1 (plan 32.1) | 5.97 -> 5.11 (plan 5.27) | 10.2 -> 11 (plan 56.5) |
+| cal_pitch_+2 | 5.59 -> 2.72 (plan 41.2) | 15.3 -> 6.14 (plan 264) | 6.07 -> 18.3 (plan 9.24) | 15.4 -> 28.2 (plan 51.4) | 9.63 -> 15.8 (plan 6.3) | 16 -> 9.56 (plan 44.3) |
+| cal_pitch_-2 | 2.89 -> 3.67 (plan 31.4) | 8.77 -> 25 (plan 274) | 6.58 -> 15.3 (plan 15.6) | 4.92 -> 13.6 (plan 34.1) | 9.83 -> 7.57 (plan 6.93) | 9.96 -> 14.2 (plan 80.3) |
+| cal_roll_+2 | 2.73 -> 4.3 (plan 2.44) | 10.5 -> 5.15 (plan 3.02) | 5.82 -> 5.64 (plan 4.68) | 6.33 -> 8.15 (plan 4.68) | 8.54 -> 3.68 (plan 2.75) | 5.24 -> 6.79 (plan 5.22) |
+| foc_both_+5 | 3.16 -> 2.03 (plan 3.92) | 7.38 -> 3.94 (plan 3.42) | 6.82 -> 4.64 (plan 5.91) | 6.52 -> 6.07 (plan 6.38) | 7.67 -> 3.45 (plan 4.15) | 4.67 -> 5.87 (plan 5.8) |
+| foc_both_-5 | 3.65 -> 1.99 (plan 4.59) | 6.85 -> 3.96 (plan 3.68) | 6.87 -> 3.93 (plan 6.85) | 7.65 -> 5.19 (plan 7.18) | 7.88 -> 2.95 (plan 5.04) | 5.65 -> 5.19 (plan 6.23) |
+| foc_narrow_+5 | 3.15 -> 1.97 (plan 3.97) | 7.43 -> 3.89 (plan 3.41) | 6.64 -> 4.51 (plan 5.98) | 6.46 -> 5.93 (plan 6.35) | 7.22 -> 3.26 (plan 4.22) | 4.74 -> 5.74 (plan 5.79) |
+| foc_narrow_-5 | 3.63 -> 2.05 (plan 4.65) | 6.76 -> 4.04 (plan 3.72) | 7.03 -> 3.9 (plan 6.84) | 7.62 -> 5.03 (plan 7.12) | 7.53 -> 2.91 (plan 5.02) | 5.57 -> 5.08 (plan 6.23) |
+| foc_wide_+5 | 0.208 -> 0.283 (plan 0.276) | 0.784 -> 0.399 (plan 0.425) | 0.849 -> 0.818 (plan 0.759) | 0.396 -> 0.422 (plan 0.452) | 1.05 -> 0.525 (plan 0.487) | 0.86 -> 1.17 (plan 1.02) |
+| foc_wide_-5 | 0.205 -> 0.246 (plan 0.257) | 0.752 -> 0.405 (plan 0.476) | 1.02 -> 0.743 (plan 0.709) | 0.393 -> 0.382 (plan 0.468) | 1.2 -> 0.58 (plan 0.523) | 0.861 -> 1.09 (plan 1.05) |
+| wide_lag2 | 0.262 -> 0.244 (plan 0.321) | 0.611 -> 0.221 (plan 0.283) | 0.929 -> 0.745 (plan 0.791) | 0.448 -> 0.412 (plan 0.452) | 1.37 -> 0.669 (plan 0.631) | 0.992 -> 1.11 (plan 1.09) |
+| wide_frozen | 1.01 -> 0.695 (plan 0.695) | 3.73 -> 3.12 (plan 1.69) | 4.85 -> 4.72 (plan 2.59) | 2.02 -> 2.78 (plan 1.68) | 3.33 -> 2.51 (plan 1.61) | 3.45 -> 3.1 (plan 2.94) |
+| wide_grey | 1.77 -> 3.39 (plan 1.66) | 8.65 -> 2.07 (plan 1.52) | 6.52 -> 3.89 (plan 3.02) | 5.95 -> 3.57 (plan 2.79) | 6.45 -> 3.25 (plan 1.64) | 5.82 -> 8.4 (plan 4.14) |
+| one_narrow | 0.428 -> 0.637 (plan 0.594) | 2.62 -> 1.56 (plan 0.942) | 4.64 -> 2.54 (plan 2.18) | 1.1 -> 1.47 (plan 0.865) | 3.51 -> 1.68 (plan 1.18) | 2.11 -> 2.57 (plan 1.93) |
+| narrow_lag2 | 4.25 -> 4.36 (plan 6.41) | 5.92 -> 2.42 (plan 5.27) | 9.94 -> 6.96 (plan 13.1) | 5.76 -> 4.71 (plan 7.85) | 11.4 -> 5.56 (plan 7.45) | 12.3 -> 12 (plan 20.3) |
+| narrow_frozen | 69.6 -> 70 (plan 85.1) | 32.6 -> 22.1 (plan 37.5) | 128 -> 108 (plan 147) | 79.5 -> 76.8 (plan 93.2) | 180 -> 99.2 (plan 105) | 53.2 -> 70.5 (plan 62.3) |
+| narrow_grey | 71 -> 68.1 (plan 79.6) | 35.8 -> 18.4 (plan 37.3) | 127 -> 109 (plan 149) | 95.1 -> 96.4 (plan 216) | 182 -> 94.9 (plan 104) | 67.6 -> 72 (plan 62.4) |
+| one_wide | 6.09 -> 6.06 (plan 41.2) | 53.4 -> 61.2 (plan 757) | 13.8 -> 25.9 (plan 40.6) | 40.7 -> 292 (plan 1.65e+03) | 18.8 -> 12.4 (plan 28.6) | 35.4 -> 218 (plan 823) |
+| ios_narrowsrc | 7.71 -> 15.1 (plan 86.9) | 117 -> 137 (plan 1.54e+03) | 73.4 -> 30.3 (plan 143) | 98.2 -> 74.5 (plan 755) | 76.9 -> 23.3 (plan 59.6) | 27.9 -> 25.4 (plan 51.5) |
+| ios_widesrc | 44.1 -> 30 (plan 108) | 25.3 -> 14.1 (plan 21.2) | 77.9 -> 51.4 (plan 124) | 70.2 -> 123 (plan 221) | 130 -> 30.6 (plan 60.2) | 37.9 -> 89.8 (plan 247) |
+| ios_narrowsrc_truef | 6.91 -> 14.7 (plan 81.7) | 116 -> 142 (plan 1.54e+03) | 13 -> 27.8 (plan 88.6) | 26 -> 70 (plan 457) | 19.2 -> 13.8 (plan 45.1) | 16.9 -> 9.74 (plan 31.1) |
+| drop5_repeat | 7.57 -> 4.72 (plan 7.12) | 3.96 -> 1.74 (plan 4.56) | 12 -> 7.53 (plan 17.6) | 9.02 -> 4.78 (plan 7.67) | 15.2 -> 5.24 (plan 9.22) | 6.08 -> 6.25 (plan 10.1) |
+| drop2_skip | 58.2 -> 106 (plan 82.6) | 25.1 -> 33 (plan 46.9) | 69.3 -> 66.8 (plan 74.6) | 59.2 -> 83.6 (plan 91.1) | 80 -> 60 (plan 43.5) | 23.2 -> 69.5 (plan 58.2) |
+| img_down2 | 1.24 -> 1.53 (plan 1.45) | 3.84 -> 1.52 (plan 2.28) | 1.81 -> 1.96 (plan 2.18) | 3.04 -> 2.7 (plan 2.66) | 1.98 -> 1.36 (plan 1.78) | 2.43 -> 3.13 (plan 2.76) |
+
+new-model floor (ctl_noise1 mean change, absolute): original 4.77e-05, tesla 5.05e-05, gm 0.000233, toyota3 4.22e-06, ram 0.000104, hyundai2 2.06e-05
+
+**desired accel m/s^2, all warm steps**
+
+| case | original | tesla | gm | toyota3 | ram | hyundai2 |
+|---|---|---|---|---|---|---|
+| ctl_pitch_+0.1 | 4.19 -> 2.45 (plan 1.47) | 4.33 -> 3.22 (plan 3.1) | 2.79 -> 1.94 (plan 2.28) | 9.64 -> 38.1 (plan 18.6) | 2.17 -> 2.42 (plan 1.55) | 2.35 -> 4.29 (plan 4.08) |
+| ctl_yaw_+0.1 | 1.02 -> 1.06 (plan 1) | 1.22 -> 0.979 (plan 1.36) | 1.09 -> 1.57 (plan 1.55) | 3.37 -> 7.53 (plan 1.97) | 1.17 -> 1.05 (plan 0.757) | 2.01 -> 3.03 (plan 2.79) |
+| cal_zero | 34.3 -> 8.87 (plan 3.89) | 24.7 -> 21.7 (plan 9.04) | 13.5 -> 27.9 (plan 9.04) | 29.9 -> 71.3 (plan 13.5) | 15.9 -> 39.7 (plan 10.6) | 20 -> 28.8 (plan 15.9) |
+| cal_yaw_+1 | 3.97 -> 1.99 (plan 1.94) | 3.18 -> 1.87 (plan 3.53) | 6.81 -> 5.11 (plan 5.61) | 19.6 -> 12.6 (plan 8.81) | 4.78 -> 5.65 (plan 3.31) | 6 -> 4.6 (plan 4.31) |
+| cal_yaw_-1 | 6.23 -> 2.48 (plan 2.17) | 3.91 -> 4.3 (plan 3.83) | 4.21 -> 3.55 (plan 4.42) | 22.5 -> 35.7 (plan 9.05) | 11.6 -> 3.73 (plan 2.44) | 9.54 -> 7.56 (plan 4.99) |
+| cal_yaw_+2 | 4.18 -> 2.73 (plan 3.21) | 5.8 -> 3.25 (plan 4.74) | 9.94 -> 10 (plan 8.64) | 20.5 -> 14.3 (plan 11.2) | 6.71 -> 7.73 (plan 3.69) | 5.41 -> 8.32 (plan 5.26) |
+| cal_yaw_-2 | 6.92 -> 2.46 (plan 3.04) | 8.88 -> 4.9 (plan 5.22) | 6.98 -> 6.67 (plan 7.61) | 23.9 -> 85.8 (plan 15.6) | 9.41 -> 6.29 (plan 3.18) | 13.1 -> 14.4 (plan 7.97) |
+| cal_pitch_+1 | 51.8 -> 10.6 (plan 3.15) | 46.3 -> 22.9 (plan 5.02) | 16.5 -> 10.5 (plan 10) | 306 -> 136 (plan 18.8) | 37.2 -> 13.4 (plan 7.42) | 28.1 -> 29.6 (plan 16.2) |
+| cal_pitch_-1 | 8.28 -> 14.5 (plan 5.19) | 11.8 -> 17.9 (plan 4.58) | 21.1 -> 14.7 (plan 7.03) | 29.1 -> 77.9 (plan 15.8) | 6.03 -> 13.2 (plan 3.73) | 11.3 -> 19.3 (plan 14) |
+| cal_pitch_+2 | 36.2 -> 10.8 (plan 4) | 45.2 -> 24.4 (plan 7.2) | 25.1 -> 13.7 (plan 11.6) | 212 -> 172 (plan 17.3) | 49.6 -> 11 (plan 7.15) | 28.3 -> 24 (plan 19.4) |
+| cal_pitch_-2 | 11.7 -> 17.7 (plan 5.51) | 10.9 -> 25.7 (plan 5.8) | 20.3 -> 22.4 (plan 6.94) | 19.5 -> 84.8 (plan 20.9) | 9.24 -> 18.3 (plan 3.92) | 12.1 -> 23.8 (plan 16.4) |
+| cal_roll_+2 | 3.8 -> 2.82 (plan 2.08) | 2.68 -> 2.94 (plan 3.39) | 7.5 -> 6.74 (plan 4.35) | 8.17 -> 11.5 (plan 4.46) | 5.33 -> 5.15 (plan 2.99) | 2.89 -> 3.53 (plan 4.07) |
+| foc_both_+5 | 3.25 -> 2.66 (plan 2.74) | 3.94 -> 2.53 (plan 5.11) | 5.77 -> 5.88 (plan 4.33) | 6.28 -> 19 (plan 4.18) | 10.8 -> 5.37 (plan 4.74) | 3.17 -> 5.02 (plan 6.3) |
+| foc_both_-5 | 4.68 -> 3.93 (plan 2.3) | 2.59 -> 2.94 (plan 6.8) | 5.98 -> 4.83 (plan 3.98) | 5.43 -> 21.4 (plan 4.09) | 10.4 -> 9.59 (plan 4.9) | 5.13 -> 5.26 (plan 6.84) |
+| foc_narrow_+5 | 3.2 -> 2.64 (plan 2.73) | 4.05 -> 2.57 (plan 5.17) | 5.73 -> 5.43 (plan 4.01) | 6.26 -> 18.9 (plan 4.27) | 10.7 -> 5.05 (plan 4.34) | 2.99 -> 5.02 (plan 6.41) |
+| foc_narrow_-5 | 4.69 -> 3.91 (plan 2.29) | 2.52 -> 2.92 (plan 6.82) | 6.3 -> 4.59 (plan 3.94) | 5.16 -> 20.9 (plan 4.08) | 10.3 -> 9.54 (plan 4.86) | 5.05 -> 5.62 (plan 7.07) |
+| foc_wide_+5 | 0.23 -> 0.247 (plan 0.19) | 0.306 -> 0.289 (plan 0.38) | 0.88 -> 1.07 (plan 0.965) | 0.533 -> 0.49 (plan 0.423) | 0.606 -> 0.612 (plan 0.435) | 0.96 -> 0.904 (plan 0.955) |
+| foc_wide_-5 | 0.259 -> 0.187 (plan 0.177) | 0.255 -> 0.343 (plan 0.507) | 0.965 -> 0.883 (plan 0.921) | 0.457 -> 0.7 (plan 0.605) | 0.525 -> 0.624 (plan 0.414) | 0.602 -> 0.714 (plan 0.834) |
+| wide_lag2 | 0.209 -> 0.153 (plan 0.153) | 0.299 -> 0.163 (plan 0.297) | 0.74 -> 0.513 (plan 0.664) | 0.431 -> 0.412 (plan 0.412) | 0.484 -> 0.772 (plan 0.534) | 0.666 -> 0.567 (plan 0.707) |
+| wide_frozen | 2.1 -> 1.68 (plan 1.09) | 2.4 -> 2.24 (plan 2.45) | 5.44 -> 3.42 (plan 3.36) | 5.01 -> 8.2 (plan 2.45) | 2.37 -> 2.04 (plan 1.18) | 6.79 -> 5.57 (plan 5.06) |
+| wide_grey | 4.75 -> 3.14 (plan 2.6) | 5.05 -> 1.87 (plan 3.39) | 7.37 -> 4.25 (plan 3.94) | 4.41 -> 5.77 (plan 5.68) | 4.6 -> 4.16 (plan 2.76) | 5.61 -> 4.86 (plan 4.68) |
+| one_narrow | 1.22 -> 0.738 (plan 0.418) | 2.06 -> 1.73 (plan 1.73) | 4.74 -> 3.23 (plan 2.91) | 2.67 -> 2.24 (plan 1.37) | 2.47 -> 2.83 (plan 1.84) | 3.23 -> 1.76 (plan 1.68) |
+| narrow_lag2 | 2.4 -> 1.57 (plan 1.67) | 1.93 -> 1.79 (plan 2.64) | 5.47 -> 5.79 (plan 5.52) | 5.86 -> 4.48 (plan 3.34) | 2.52 -> 3.26 (plan 2.17) | 3.37 -> 3.61 (plan 6.9) |
+| narrow_frozen | 21.8 -> 17.4 (plan 14.4) | 75.8 -> 85 (plan 90.5) | 78.2 -> 87.6 (plan 71.7) | 47.6 -> 115 (plan 45.2) | 78 -> 105 (plan 56.6) | 53.3 -> 50.8 (plan 42.4) |
+| narrow_grey | 27.7 -> 19.6 (plan 11.3) | 79.5 -> 85.6 (plan 100) | 73.6 -> 84.5 (plan 65.8) | 40.9 -> 172 (plan 78.9) | 77.9 -> 103 (plan 56.7) | 80 -> 43.6 (plan 37.4) |
+| one_wide | 18.8 -> 10.2 (plan 5.91) | 20 -> 36.4 (plan 12.7) | 20.7 -> 26 (plan 17.2) | 35.4 -> 20.1 (plan 15.2) | 12.5 -> 27.8 (plan 12) | 27.7 -> 28.3 (plan 26.6) |
+| ios_narrowsrc | 32.8 -> 7.84 (plan 4.38) | 20.4 -> 19.6 (plan 10.5) | 37.5 -> 54.9 (plan 28.6) | 50.2 -> 180 (plan 36.8) | 43.8 -> 61 (plan 27.8) | 13.2 -> 27.7 (plan 27.3) |
+| ios_widesrc | 72.8 -> 12.6 (plan 9.06) | 38.7 -> 46.7 (plan 54.2) | 61.7 -> 38.3 (plan 44.1) | 21.4 -> 40 (plan 110) | 39 -> 67.5 (plan 33.5) | 54.5 -> 47.5 (plan 53.9) |
+| ios_narrowsrc_truef | 37.6 -> 8.95 (plan 3.95) | 22.8 -> 22.3 (plan 9.35) | 12 -> 26.3 (plan 8.96) | 29.8 -> 70.9 (plan 14.7) | 15.7 -> 38.1 (plan 10.3) | 20.5 -> 28.8 (plan 16.3) |
+| drop5_repeat | 4.62 -> 2.28 (plan 3.89) | 3.38 -> 5.72 (plan 12.1) | 5.42 -> 7.69 (plan 12.6) | 7.3 -> 3.85 (plan 19.1) | 7.34 -> 7.56 (plan 5.27) | 6.38 -> 10.1 (plan 13.2) |
+| drop2_skip | 43.9 -> 32.2 (plan 19.8) | 77.4 -> 130 (plan 179) | 134 -> 119 (plan 117) | 58.7 -> 109 (plan 70.9) | 25.5 -> 33.5 (plan 35.5) | 69.9 -> 160 (plan 131) |
+| img_down2 | 2.5 -> 1.78 (plan 1.1) | 3.23 -> 2.59 (plan 2.88) | 1.99 -> 1.55 (plan 1.96) | 1.87 -> 5.19 (plan 2.9) | 1.78 -> 2.1 (plan 1.21) | 2.79 -> 2.06 (plan 2.26) |
+
+new-model floor (ctl_noise1 mean change, absolute): original 0.0126, tesla 0.00938, gm 0.00672, toyota3 0.00141, ram 0.0106, hyundai2 0.00484
+
+**plan x @10s m, all warm steps**
+
+| case | original | tesla | gm | toyota3 | ram | hyundai2 |
+|---|---|---|---|---|---|---|
+| ctl_pitch_+0.1 | 3.31 -> 1.74 | 2.85 -> 1.75 | 2.34 -> 3.11 | 9.39 -> 2.68 | 3.12 -> 0.957 | 2.92 -> 3.47 |
+| ctl_yaw_+0.1 | 1.46 -> 1.34 | 1.61 -> 1.23 | 1.72 -> 2.48 | 1.64 -> 1.65 | 2.36 -> 0.835 | 2.73 -> 3.24 |
+| cal_zero | 18.9 -> 3.51 | 14.7 -> 4.02 | 13.7 -> 12.3 | 22.8 -> 4.23 | 17 -> 6.46 | 8.16 -> 6.49 |
+| cal_yaw_+1 | 2.41 -> 1.68 | 2.34 -> 1.56 | 4.12 -> 4.63 | 7.74 -> 2.16 | 7.92 -> 1.78 | 4.01 -> 5.07 |
+| cal_yaw_-1 | 3.17 -> 2.24 | 3.3 -> 1.66 | 4.59 -> 3.88 | 7.68 -> 3.02 | 11.7 -> 1.12 | 5.36 -> 6.55 |
+| cal_yaw_+2 | 3.27 -> 2.06 | 3.14 -> 1.99 | 5.19 -> 6.38 | 8.78 -> 3.31 | 8.15 -> 1.93 | 3.76 -> 5.48 |
+| cal_yaw_-2 | 4.07 -> 2.82 | 2.97 -> 1.89 | 8.67 -> 6.01 | 6.21 -> 2.64 | 10.8 -> 1.53 | 8.02 -> 6.43 |
+| cal_pitch_+1 | 26.3 -> 2.24 | 20.3 -> 2.79 | 6.74 -> 4.77 | 97.1 -> 3.58 | 25.4 -> 1.7 | 10.1 -> 7.48 |
+| cal_pitch_-1 | 10.3 -> 7.2 | 4.77 -> 2.46 | 6.06 -> 6.72 | 42.9 -> 3.76 | 7.94 -> 2.41 | 7.49 -> 8.97 |
+| cal_pitch_+2 | 18.5 -> 3 | 20.5 -> 3.3 | 9.84 -> 6.9 | 57.7 -> 2.9 | 30.9 -> 2.69 | 7.18 -> 9.08 |
+| cal_pitch_-2 | 8.77 -> 9.63 | 6.52 -> 3.45 | 10.1 -> 9.28 | 8.59 -> 3.57 | 8.23 -> 3.8 | 8.62 -> 16.9 |
+| cal_roll_+2 | 3.32 -> 3.27 | 2.84 -> 2.33 | 5.48 -> 6.21 | 4.51 -> 4.15 | 4.82 -> 1.89 | 2.92 -> 3.61 |
+| foc_both_+5 | 7.77 -> 5.53 | 4.72 -> 3.32 | 4.02 -> 6.23 | 23 -> 18 | 5.35 -> 2.25 | 5.73 -> 8.97 |
+| foc_both_-5 | 6.42 -> 6.25 | 5.95 -> 3.17 | 3.94 -> 5.66 | 20.8 -> 16.5 | 4.94 -> 2.6 | 4.22 -> 8.21 |
+| foc_narrow_+5 | 7.73 -> 5.38 | 4.81 -> 3.26 | 3.96 -> 6.07 | 23 -> 18.1 | 5.3 -> 2.18 | 5.23 -> 8.81 |
+| foc_narrow_-5 | 6.34 -> 6.19 | 5.91 -> 3.13 | 3.89 -> 5.53 | 21.2 -> 16.6 | 4.77 -> 2.55 | 4.14 -> 8.03 |
+| foc_wide_+5 | 0.269 -> 0.28 | 0.364 -> 0.268 | 0.792 -> 1.07 | 0.37 -> 0.408 | 0.768 -> 0.344 | 1.21 -> 1.08 |
+| foc_wide_-5 | 0.28 -> 0.276 | 0.317 -> 0.295 | 0.862 -> 0.944 | 0.396 -> 0.442 | 0.782 -> 0.347 | 0.954 -> 1.17 |
+| wide_lag2 | 0.323 -> 0.274 | 0.39 -> 0.276 | 0.833 -> 0.888 | 0.397 -> 0.425 | 0.781 -> 0.354 | 1.22 -> 1.19 |
+| wide_frozen | 1.62 -> 0.975 | 3.2 -> 1.62 | 3.16 -> 3.72 | 3.79 -> 2.37 | 2.52 -> 0.993 | 5.66 -> 5.16 |
+| wide_grey | 2.31 -> 1.52 | 3.03 -> 1.28 | 3.62 -> 3.21 | 3.64 -> 2.88 | 4.16 -> 1.31 | 5.4 -> 5.37 |
+| one_narrow | 0.905 -> 0.929 | 1.47 -> 1.09 | 3.53 -> 2.61 | 1.84 -> 1.4 | 1.57 -> 1.23 | 2.12 -> 2.15 |
+| narrow_lag2 | 3.52 -> 3.06 | 3.26 -> 2.5 | 4.64 -> 5.48 | 3.93 -> 3.67 | 4.55 -> 1.85 | 5.89 -> 5.53 |
+| narrow_frozen | 105 -> 110 | 79.6 -> 82.7 | 92 -> 104 | 724 -> 545 | 136 -> 48.8 | 78.7 -> 181 |
+| narrow_grey | 84.1 -> 84 | 48.5 -> 37.9 | 84.2 -> 114 | 559 -> 344 | 83 -> 11.3 | 29.5 -> 159 |
+| one_wide | 17 -> 5.68 | 12.6 -> 8.11 | 11.3 -> 13.6 | 36.3 -> 19.8 | 18 -> 4.44 | 10.1 -> 28.8 |
+| ios_narrowsrc | 20.1 -> 3.33 | 16.6 -> 5.37 | 23.5 -> 33.9 | 266 -> 217 | 54.5 -> 18.6 | 33.3 -> 70 |
+| ios_widesrc | 86.3 -> 135 | 157 -> 149 | 91.3 -> 147 | 289 -> 280 | 142 -> 70.2 | 71.8 -> 178 |
+| ios_narrowsrc_truef | 19.3 -> 3.74 | 15.4 -> 4.2 | 12.5 -> 10.1 | 25.8 -> 4.37 | 16 -> 6.05 | 8.46 -> 6.58 |
+| drop5_repeat | 7.9 -> 4.43 | 4.83 -> 6.44 | 5.02 -> 11.6 | 36.4 -> 16.3 | 9.59 -> 4.01 | 7.39 -> 9.53 |
+| drop2_skip | 86.3 -> 106 | 88.3 -> 57.9 | 37.8 -> 53.2 | 287 -> 304 | 146 -> 41.1 | 80.4 -> 130 |
+| img_down2 | 2.22 -> 1.88 | 2.58 -> 2.16 | 1.95 -> 2.35 | 2.49 -> 1.94 | 2.43 -> 0.925 | 2.33 -> 2.65 |
+
+new-model floor (ctl_noise1 mean change, absolute): original 1.3, tesla 0.99, gm 0.425, toyota3 0.562, ram 2.48, hyundai2 0.518
+
+**plan y @10s m, all warm steps**
+
+| case | original | tesla | gm | toyota3 | ram | hyundai2 |
+|---|---|---|---|---|---|---|
+| ctl_pitch_+0.1 | 2.21 -> 1.73 | 3.51 -> 2.67 | 2.19 -> 2.82 | 5.43 -> 4.81 | 2.4 -> 2.54 | 3.55 -> 3.18 |
+| ctl_yaw_+0.1 | 1.42 -> 1.46 | 1.85 -> 1.88 | 1.49 -> 2.02 | 4.45 -> 3.42 | 2.02 -> 2.01 | 4.59 -> 4.14 |
+| cal_zero | 5.83 -> 3.08 | 6.15 -> 10.6 | 8.32 -> 8.64 | 11.8 -> 17.1 | 23 -> 20.3 | 8.72 -> 5.74 |
+| cal_yaw_+1 | 2.84 -> 2.96 | 4.57 -> 9.83 | 3.99 -> 3.33 | 14.1 -> 41.6 | 5.36 -> 4.99 | 22.4 -> 50.8 |
+| cal_yaw_-1 | 2.88 -> 2.92 | 5.74 -> 6.35 | 3.86 -> 3.74 | 20.4 -> 40.5 | 4.49 -> 5.01 | 32.6 -> 40.4 |
+| cal_yaw_+2 | 5.61 -> 5.88 | 5.99 -> 18.5 | 6.73 -> 5.15 | 31.2 -> 84 | 8.11 -> 9.47 | 36 -> 105 |
+| cal_yaw_-2 | 4.3 -> 5.8 | 15.1 -> 15.7 | 6.28 -> 5.72 | 53.8 -> 85.1 | 7.53 -> 9.18 | 51.3 -> 99.3 |
+| cal_pitch_+1 | 7.87 -> 2.68 | 17.4 -> 4.9 | 4.49 -> 3.32 | 12.9 -> 7.11 | 9.59 -> 4.18 | 10.1 -> 5.15 |
+| cal_pitch_-1 | 3.58 -> 2.92 | 4.08 -> 2.86 | 4.73 -> 5.6 | 8.16 -> 5.74 | 4.81 -> 3.54 | 6.43 -> 4.32 |
+| cal_pitch_+2 | 5.42 -> 2.82 | 13.8 -> 3.7 | 5.6 -> 4.57 | 15.2 -> 9.84 | 13.2 -> 5.97 | 11 -> 6.32 |
+| cal_pitch_-2 | 4.44 -> 4.81 | 6.47 -> 4.51 | 5.67 -> 5.63 | 6.72 -> 7.06 | 8.37 -> 6.98 | 8.23 -> 7.31 |
+| cal_roll_+2 | 2.56 -> 2.24 | 3.86 -> 3 | 6.14 -> 4.53 | 5.18 -> 4.32 | 4.09 -> 4.24 | 4.44 -> 4.08 |
+| foc_both_+5 | 2.32 -> 2.07 | 2.96 -> 3.07 | 3.83 -> 4.01 | 4.71 -> 4.29 | 4.38 -> 3.54 | 4.5 -> 3.96 |
+| foc_both_-5 | 2.94 -> 2.25 | 3.38 -> 2.97 | 3.51 -> 3.93 | 5.24 -> 4.52 | 4.45 -> 3.43 | 4.7 -> 4.19 |
+| foc_narrow_+5 | 2.27 -> 2.05 | 2.96 -> 3.07 | 4 -> 3.71 | 4.67 -> 4.21 | 4.18 -> 3.43 | 4.38 -> 3.97 |
+| foc_narrow_-5 | 2.9 -> 2.26 | 3.31 -> 2.98 | 3.76 -> 3.9 | 5.1 -> 4.48 | 4.42 -> 3.46 | 4.69 -> 4.11 |
+| foc_wide_+5 | 0.156 -> 0.148 | 0.261 -> 0.279 | 0.882 -> 0.957 | 0.319 -> 0.382 | 0.94 -> 0.766 | 1.01 -> 0.879 |
+| foc_wide_-5 | 0.169 -> 0.175 | 0.287 -> 0.266 | 0.961 -> 0.719 | 0.297 -> 0.344 | 1.04 -> 0.867 | 0.851 -> 0.87 |
+| wide_lag2 | 0.185 -> 0.177 | 0.337 -> 0.264 | 0.82 -> 0.806 | 0.307 -> 0.348 | 1.08 -> 0.866 | 1.05 -> 0.893 |
+| wide_frozen | 0.706 -> 0.661 | 1.69 -> 2.15 | 3.66 -> 2.75 | 1.49 -> 1.63 | 2.58 -> 2.18 | 3.9 -> 3.41 |
+| wide_grey | 1.72 -> 1.65 | 3.92 -> 1.16 | 5.06 -> 3.66 | 4.28 -> 1.48 | 2.86 -> 2.67 | 4.91 -> 3.49 |
+| one_narrow | 0.418 -> 0.276 | 0.927 -> 0.729 | 4.22 -> 2.03 | 1.38 -> 0.899 | 1.69 -> 1.72 | 2.09 -> 1.69 |
+| narrow_lag2 | 3.05 -> 2.5 | 3.57 -> 3.73 | 5.46 -> 6.13 | 6.06 -> 5.1 | 4.66 -> 4.68 | 10.2 -> 9.06 |
+| narrow_frozen | 30.2 -> 26 | 36.6 -> 36.6 | 47.4 -> 51.7 | 83 -> 83.8 | 39.9 -> 35.6 | 46.7 -> 45.4 |
+| narrow_grey | 30.5 -> 25.7 | 39.5 -> 31.7 | 47.8 -> 51.7 | 86.3 -> 85 | 40.3 -> 35.1 | 83.4 -> 44.4 |
+| one_wide | 5.85 -> 4.04 | 9.26 -> 9.84 | 7.25 -> 8.16 | 23.6 -> 66.8 | 9.03 -> 8.91 | 41.7 -> 96.5 |
+| ios_narrowsrc | 5.31 -> 3.1 | 6.61 -> 11.5 | 20.4 -> 14.5 | 15.8 -> 18.8 | 29.3 -> 19 | 15.7 -> 10.4 |
+| ios_widesrc | 14 -> 9.61 | 15 -> 22.7 | 21.5 -> 28.9 | 47.5 -> 60.8 | 32.1 -> 34.3 | 40.3 -> 63 |
+| ios_narrowsrc_truef | 5.91 -> 3.17 | 5.96 -> 10.9 | 7.78 -> 8.36 | 11.9 -> 16.2 | 21.6 -> 19.7 | 8.58 -> 5.73 |
+| drop5_repeat | 3.53 -> 2.05 | 4.15 -> 4.22 | 4.11 -> 9.08 | 9.26 -> 5.88 | 5.73 -> 6.94 | 5.77 -> 4.75 |
+| drop2_skip | 32.5 -> 27.6 | 66.4 -> 61.3 | 30.1 -> 39.9 | 74.6 -> 124 | 72.3 -> 66.2 | 40.1 -> 46.4 |
+| img_down2 | 1.73 -> 1.6 | 2.57 -> 2.48 | 1.57 -> 2.19 | 3.53 -> 3.45 | 1.88 -> 2.01 | 2.51 -> 2.53 |
+
+new-model floor (ctl_noise1 mean change, absolute): original 0.9, tesla 0.167, gm 0.426, toyota3 0.129, ram 0.477, hyundai2 0.0272
+
+
+Turn steps (|reference curvature| > 0.01 1/m, each model's own reference), `original`, `gm`, `ram`:
+
+**curvature 1/m, turn steps (|reference curvature| > 0.01 1/m; each model's own reference)**
+
+| case | original | gm | ram |
+|---|---|---|---|
+| ctl_pitch_+0.1 | 0.696 -> 0.889 (plan 1.12) | 2.22 -> 2.38 (plan 2.6) | 2.59 -> 1.82 (plan 1.72) |
+| ctl_yaw_+0.1 | 0.723 -> 0.621 (plan 1.05) | 1.65 -> 1.59 (plan 2.17) | 1.82 -> 1.28 (plan 1.21) |
+| cal_zero | 2.86 -> 4.71 (plan 14.7) | 9.32 -> 20.3 (plan 42.5) | 17.2 -> 9.12 (plan 13) |
+| cal_yaw_+1 | 5.41 -> 8.62 (plan 20.2) | 5.54 -> 5.46 (plan 9.49) | 7.02 -> 3.33 (plan 3.57) |
+| cal_yaw_-1 | 5.77 -> 8.11 (plan 10.6) | 5.15 -> 5.79 (plan 5.49) | 6.23 -> 3.25 (plan 4.56) |
+| cal_yaw_+2 | 6 -> 28.1 (plan 98.3) | 10.2 -> 12.5 (plan 25.2) | 11.8 -> 6.86 (plan 10.5) |
+| cal_yaw_-2 | 11.7 -> 20.4 (plan 66.7) | 9.25 -> 10.4 (plan 20) | 11.5 -> 6.7 (plan 13.3) |
+| cal_pitch_+1 | 1.79 -> 1.04 (plan 14.2) | 4.68 -> 9.44 (plan 3.87) | 5.09 -> 6.96 (plan 2.4) |
+| cal_pitch_-1 | 1.25 -> 1.72 (plan 2.62) | 4.98 -> 14.1 (plan 5.99) | 5.71 -> 5.54 (plan 3.2) |
+| cal_pitch_+2 | 4.17 -> 1.58 (plan 22.8) | 5.77 -> 20.8 (plan 5.67) | 7.37 -> 17.5 (plan 3.73) |
+| cal_pitch_-2 | 1.43 -> 2.15 (plan 5.38) | 5.9 -> 17.2 (plan 11.9) | 9.83 -> 8.18 (plan 3.58) |
+| cal_roll_+2 | 1.47 -> 2.53 (plan 1.76) | 5.96 -> 5.65 (plan 5.03) | 8.26 -> 3.45 (plan 2.7) |
+| foc_both_+5 | 2.43 -> 1.15 (plan 3.77) | 8.1 -> 4.95 (plan 6.32) | 7.95 -> 3.37 (plan 4.15) |
+| foc_both_-5 | 2.63 -> 1.5 (plan 4.41) | 8.38 -> 4.06 (plan 7.46) | 8.16 -> 2.98 (plan 4.39) |
+| foc_narrow_+5 | 2.47 -> 1.09 (plan 3.89) | 7.96 -> 4.79 (plan 6.39) | 7.45 -> 3.15 (plan 4.23) |
+| foc_narrow_-5 | 2.62 -> 1.53 (plan 4.47) | 8.36 -> 4.01 (plan 7.42) | 7.74 -> 2.94 (plan 4.4) |
+| foc_wide_+5 | 0.153 -> 0.26 (plan 0.288) | 0.78 -> 0.812 (plan 0.742) | 1.02 -> 0.557 (plan 0.48) |
+| foc_wide_-5 | 0.138 -> 0.164 (plan 0.229) | 0.874 -> 0.721 (plan 0.717) | 1.18 -> 0.611 (plan 0.519) |
+| wide_lag2 | 0.174 -> 0.195 (plan 0.266) | 0.77 -> 0.701 (plan 0.792) | 1.43 -> 0.726 (plan 0.636) |
+| wide_frozen | 0.798 -> 0.65 (plan 0.703) | 5.91 -> 5.2 (plan 2.7) | 3.31 -> 2.56 (plan 1.56) |
+| wide_grey | 0.77 -> 3.66 (plan 1.75) | 6.62 -> 4.16 (plan 3.13) | 6.63 -> 3.5 (plan 1.58) |
+| one_narrow | 0.228 -> 0.418 (plan 0.496) | 3.81 -> 2.47 (plan 2.26) | 3.66 -> 1.75 (plan 1.16) |
+| narrow_lag2 | 1.76 -> 2.39 (plan 3.71) | 11.7 -> 6.93 (plan 13) | 11.4 -> 5.6 (plan 6.7) |
+| narrow_frozen | 71.1 -> 77.2 (plan 103) | 186 -> 128 (plan 171) | 203 -> 109 (plan 111) |
+| narrow_grey | 72.5 -> 73.4 (plan 94) | 185 -> 128 (plan 172) | 204 -> 105 (plan 110) |
+| one_wide | 4.12 -> 2.73 (plan 9.74) | 12.1 -> 21.8 (plan 19.3) | 15.5 -> 7.61 (plan 10.1) |
+| ios_narrowsrc | 3.96 -> 4.92 (plan 15.1) | 97.1 -> 20.4 (plan 88.6) | 71.4 -> 18.6 (plan 22.1) |
+| ios_widesrc | 43 -> 19 (plan 68.1) | 109 -> 32.8 (plan 102) | 150 -> 31.1 (plan 60.2) |
+| ios_narrowsrc_truef | 2.93 -> 5.1 (plan 13.9) | 9.2 -> 17.2 (plan 43.1) | 17.1 -> 8.29 (plan 15.2) |
+| drop5_repeat | 7.2 -> 4.47 (plan 7.84) | 16.6 -> 8.27 (plan 19.5) | 16.6 -> 5.33 (plan 9.28) |
+| drop2_skip | 50.7 -> 88.3 (plan 94.5) | 93.2 -> 70.9 (plan 77) | 78 -> 55.8 (plan 41.2) |
+| img_down2 | 0.623 -> 1.17 (plan 1.09) | 1.59 -> 1.95 (plan 2.26) | 1.82 -> 1.4 (plan 1.75) |
+
+**desired accel m/s^2, turn steps (|reference curvature| > 0.01 1/m; each model's own reference)**
+
+| case | original | gm | ram |
+|---|---|---|---|
+| ctl_pitch_+0.1 | 1.4 -> 1.39 (plan 1.02) | 1.73 -> 1.44 (plan 1.75) | 1.41 -> 1.58 (plan 1.91) |
+| ctl_yaw_+0.1 | 0.556 -> 0.456 (plan 0.616) | 0.65 -> 1.26 (plan 0.995) | 0.707 -> 0.651 (plan 0.917) |
+| cal_zero | 9.54 -> 2.31 (plan 1.16) | 10.1 -> 18.7 (plan 7.65) | 17 -> 26.7 (plan 13.8) |
+| cal_yaw_+1 | 1.58 -> 0.804 (plan 0.672) | 3.87 -> 4.73 (plan 3.24) | 1.86 -> 3.74 (plan 4.91) |
+| cal_yaw_-1 | 4.01 -> 1.28 (plan 2.19) | 2.83 -> 2.74 (plan 3.17) | 4.34 -> 2.03 (plan 2.01) |
+| cal_yaw_+2 | 4.8 -> 3.32 (plan 1.89) | 6.71 -> 10.3 (plan 6.43) | 3.56 -> 5.72 (plan 7.15) |
+| cal_yaw_-2 | 5.02 -> 2.38 (plan 3.33) | 4.96 -> 4.81 (plan 5.3) | 8.68 -> 4.58 (plan 4.14) |
+| cal_pitch_+1 | 14.3 -> 4.64 (plan 2.29) | 7.47 -> 6.55 (plan 6.77) | 10.1 -> 3.21 (plan 4.19) |
+| cal_pitch_-1 | 7.97 -> 5.95 (plan 3.73) | 8.42 -> 7.6 (plan 5.63) | 4.51 -> 9.42 (plan 5.59) |
+| cal_pitch_+2 | 10.3 -> 5.5 (plan 3.06) | 12.9 -> 10.4 (plan 10.7) | 20.9 -> 5.6 (plan 6.13) |
+| cal_pitch_-2 | 14 -> 10.8 (plan 2.16) | 8.6 -> 14.3 (plan 6.27) | 9.31 -> 7.48 (plan 3.11) |
+| cal_roll_+2 | 3.58 -> 1.99 (plan 1.94) | 7.6 -> 8.33 (plan 4.14) | 11 -> 8.96 (plan 7.26) |
+| foc_both_+5 | 1.89 -> 2.32 (plan 2.88) | 5.63 -> 4.81 (plan 3.45) | 5.77 -> 3.57 (plan 4.53) |
+| foc_both_-5 | 3.02 -> 2.16 (plan 1.82) | 4.88 -> 3.56 (plan 2.52) | 5.94 -> 5.44 (plan 4.79) |
+| foc_narrow_+5 | 1.79 -> 2.25 (plan 2.69) | 5.69 -> 4.39 (plan 3.24) | 4.99 -> 2.48 (plan 2.86) |
+| foc_narrow_-5 | 2.69 -> 2.16 (plan 1.83) | 5.23 -> 3.48 (plan 2.57) | 5.91 -> 5.15 (plan 4.68) |
+| foc_wide_+5 | 0.297 -> 0.234 (plan 0.247) | 0.821 -> 1.13 (plan 0.789) | 1.07 -> 0.725 (plan 0.854) |
+| foc_wide_-5 | 0.284 -> 0.293 (plan 0.218) | 0.881 -> 0.814 (plan 0.77) | 0.736 -> 0.976 (plan 0.926) |
+| wide_lag2 | 0.159 -> 0.156 (plan 0.151) | 0.812 -> 0.666 (plan 0.714) | 0.959 -> 1.39 (plan 1.29) |
+| wide_frozen | 3.76 -> 1.33 (plan 1.38) | 6.16 -> 3.62 (plan 3.17) | 3.13 -> 1.64 (plan 2.01) |
+| wide_grey | 5.37 -> 0.543 (plan 0.783) | 7.42 -> 3.39 (plan 3.07) | 7.09 -> 7.2 (plan 7.17) |
+| one_narrow | 0.655 -> 0.91 (plan 0.485) | 5.05 -> 3.26 (plan 2.99) | 5.24 -> 3.07 (plan 2.66) |
+| narrow_lag2 | 2.24 -> 1.22 (plan 1.44) | 5.63 -> 5.59 (plan 5.17) | 4.15 -> 4.46 (plan 4.28) |
+| narrow_frozen | 5.64 -> 10.3 (plan 14) | 68.4 -> 77.6 (plan 58.4) | 81.3 -> 71.9 (plan 63.5) |
+| narrow_grey | 8.24 -> 12.3 (plan 15.6) | 53.6 -> 74.1 (plan 51) | 82.3 -> 71.9 (plan 63.5) |
+| one_wide | 9.16 -> 8.85 (plan 6.27) | 13.6 -> 13.9 (plan 15.5) | 8.04 -> 7.09 (plan 7.7) |
+| ios_narrowsrc | 9.11 -> 3.41 (plan 2.02) | 31.5 -> 47.3 (plan 28.3) | 59 -> 44.1 (plan 33.3) |
+| ios_widesrc | 70.8 -> 13.6 (plan 7.01) | 62.9 -> 40.8 (plan 35.6) | 33.8 -> 33.7 (plan 37.9) |
+| ios_narrowsrc_truef | 9.88 -> 2.92 (plan 1.49) | 9.88 -> 17.5 (plan 8.07) | 16.8 -> 24 (plan 11.7) |
+| drop5_repeat | 2.17 -> 2.06 (plan 2.91) | 5.1 -> 6.7 (plan 9.11) | 7.14 -> 3.25 (plan 3.96) |
+| drop2_skip | 32.6 -> 31.7 (plan 18.4) | 52.9 -> 76.1 (plan 75.6) | 20 -> 15.6 (plan 20.2) |
+| img_down2 | 2.08 -> 1.09 (plan 0.913) | 1.78 -> 1.35 (plan 1.51) | 1.19 -> 1.52 (plan 1.33) |
+
+**plan x @10s m, turn steps (|reference curvature| > 0.01 1/m; each model's own reference)**
+
+| case | original | gm | ram |
+|---|---|---|---|
+| ctl_pitch_+0.1 | 1.21 -> 1.45 | 2.15 -> 3.3 | 3.31 -> 2.89 |
+| ctl_yaw_+0.1 | 0.863 -> 0.988 | 1.52 -> 2.41 | 1.89 -> 2.05 |
+| cal_zero | 3.3 -> 2.5 | 14.3 -> 14.1 | 14.9 -> 19.8 |
+| cal_yaw_+1 | 2.36 -> 1.69 | 3.25 -> 4.77 | 3.86 -> 4.69 |
+| cal_yaw_-1 | 2.56 -> 1.9 | 3.24 -> 4.23 | 4.14 -> 3.4 |
+| cal_yaw_+2 | 3.78 -> 2.48 | 4.7 -> 6.84 | 7.49 -> 7.73 |
+| cal_yaw_-2 | 3.31 -> 3.2 | 4.94 -> 6.97 | 7.01 -> 5.51 |
+| cal_pitch_+1 | 4.71 -> 2.48 | 5 -> 4.52 | 10.9 -> 5.2 |
+| cal_pitch_-1 | 4.51 -> 3.69 | 4.07 -> 7.72 | 6.16 -> 6.91 |
+| cal_pitch_+2 | 3.55 -> 2.31 | 7.3 -> 6.48 | 22.2 -> 10.4 |
+| cal_pitch_-2 | 7.88 -> 5.74 | 10.2 -> 10.3 | 16.6 -> 14.4 |
+| cal_roll_+2 | 2.54 -> 3.18 | 5.09 -> 7.44 | 8.73 -> 8.72 |
+| foc_both_+5 | 4.28 -> 2.46 | 4.07 -> 5.67 | 4.87 -> 5.27 |
+| foc_both_-5 | 3.16 -> 2.78 | 3.5 -> 4.5 | 4.51 -> 4.22 |
+| foc_narrow_+5 | 4.25 -> 2.28 | 4.03 -> 5.51 | 4.32 -> 4.73 |
+| foc_narrow_-5 | 3.08 -> 2.69 | 3.42 -> 4.3 | 4.17 -> 4.36 |
+| foc_wide_+5 | 0.227 -> 0.308 | 0.724 -> 1.16 | 1.15 -> 1.36 |
+| foc_wide_-5 | 0.223 -> 0.333 | 0.868 -> 1.07 | 1.54 -> 1.59 |
+| wide_lag2 | 0.276 -> 0.282 | 0.869 -> 1.03 | 1.55 -> 1.77 |
+| wide_frozen | 2.23 -> 1.18 | 3.28 -> 4.54 | 2.98 -> 4.38 |
+| wide_grey | 2.06 -> 1.35 | 3.95 -> 3.14 | 6.36 -> 4.2 |
+| one_narrow | 0.428 -> 0.783 | 4.05 -> 3.05 | 3.11 -> 2.47 |
+| narrow_lag2 | 2.17 -> 2.66 | 4.86 -> 5.75 | 6.49 -> 7.32 |
+| narrow_frozen | 51.2 -> 46 | 72.3 -> 70.6 | 117 -> 58.4 |
+| narrow_grey | 43.5 -> 18.4 | 64.8 -> 115 | 74.5 -> 29.3 |
+| one_wide | 4.3 -> 5.23 | 9.26 -> 14.7 | 20.4 -> 10.9 |
+| ios_narrowsrc | 4.26 -> 2.91 | 14.7 -> 18.9 | 28.7 -> 13.4 |
+| ios_widesrc | 41.9 -> 62.1 | 75.4 -> 101 | 72.1 -> 89.5 |
+| ios_narrowsrc_truef | 3.26 -> 2.41 | 13.1 -> 11.5 | 14.6 -> 17.5 |
+| drop5_repeat | 3.22 -> 2.74 | 5.22 -> 10.3 | 6.85 -> 7.78 |
+| drop2_skip | 27.2 -> 35.4 | 38.6 -> 50.5 | 77.5 -> 45.5 |
+| img_down2 | 1.29 -> 1.58 | 1.83 -> 2.21 | 2.13 -> 2.17 |
+
+**plan y @10s m, turn steps (|reference curvature| > 0.01 1/m; each model's own reference)**
+
+| case | original | gm | ram |
+|---|---|---|---|
+| ctl_pitch_+0.1 | 0.994 -> 1.1 | 1.85 -> 2.77 | 2.53 -> 3.18 |
+| ctl_yaw_+0.1 | 0.822 -> 0.95 | 1.19 -> 1.84 | 2.09 -> 2.12 |
+| cal_zero | 2.19 -> 2.54 | 8.23 -> 8.64 | 23.9 -> 17.1 |
+| cal_yaw_+1 | 1.47 -> 1.55 | 3.29 -> 2.87 | 3.63 -> 4.24 |
+| cal_yaw_-1 | 1.87 -> 1.52 | 3.49 -> 3.18 | 3.51 -> 3.42 |
+| cal_yaw_+2 | 1.84 -> 2.49 | 5.58 -> 4.38 | 7.1 -> 6.7 |
+| cal_yaw_-2 | 1.9 -> 2.74 | 5.66 -> 4.57 | 6.36 -> 5.41 |
+| cal_pitch_+1 | 1.64 -> 2.04 | 4.17 -> 3.09 | 7.41 -> 4.65 |
+| cal_pitch_-1 | 3.56 -> 1.59 | 3.84 -> 6.01 | 5.42 -> 4.14 |
+| cal_pitch_+2 | 1.79 -> 1.79 | 4.45 -> 4.41 | 15.3 -> 7.87 |
+| cal_pitch_-2 | 3.18 -> 1.61 | 6 -> 5.94 | 15.4 -> 9.53 |
+| cal_roll_+2 | 2.09 -> 1.6 | 4.69 -> 4.73 | 6.53 -> 7.49 |
+| foc_both_+5 | 1.55 -> 1.46 | 3.82 -> 3.96 | 4.16 -> 4.41 |
+| foc_both_-5 | 2.3 -> 1.53 | 3.6 -> 4.02 | 4.12 -> 3.75 |
+| foc_narrow_+5 | 1.47 -> 1.42 | 3.97 -> 3.72 | 3.89 -> 4.18 |
+| foc_narrow_-5 | 2.24 -> 1.56 | 3.85 -> 3.96 | 4.04 -> 3.91 |
+| foc_wide_+5 | 0.141 -> 0.142 | 0.735 -> 0.905 | 1.37 -> 1.05 |
+| foc_wide_-5 | 0.17 -> 0.187 | 0.842 -> 0.645 | 1.75 -> 1.44 |
+| wide_lag2 | 0.18 -> 0.17 | 0.648 -> 0.795 | 2.1 -> 1.47 |
+| wide_frozen | 0.955 -> 0.953 | 4.03 -> 3.13 | 3.25 -> 3.25 |
+| wide_grey | 1.12 -> 1.38 | 4.56 -> 3.55 | 5.04 -> 5.49 |
+| one_narrow | 0.269 -> 0.242 | 3.68 -> 1.79 | 2.85 -> 2.6 |
+| narrow_lag2 | 2.18 -> 1.65 | 6.02 -> 6.16 | 7.28 -> 7.52 |
+| narrow_frozen | 25.8 -> 21.4 | 72.8 -> 62.2 | 76.1 -> 61.9 |
+| narrow_grey | 26 -> 20.9 | 73 -> 62.1 | 76.9 -> 61.4 |
+| one_wide | 2.81 -> 2.74 | 6.05 -> 7.81 | 11.5 -> 9.38 |
+| ios_narrowsrc | 2.16 -> 2.65 | 25.1 -> 13.9 | 29.6 -> 14.9 |
+| ios_widesrc | 8.54 -> 4.87 | 29 -> 26.6 | 52 -> 36.1 |
+| ios_narrowsrc_truef | 2.1 -> 2.6 | 8.11 -> 8.23 | 22.1 -> 16.4 |
+| drop5_repeat | 2.46 -> 1.59 | 4.57 -> 9.97 | 5.36 -> 10.7 |
+| drop2_skip | 22.5 -> 21 | 26.6 -> 33.3 | 43.3 -> 49.4 |
+| img_down2 | 0.871 -> 0.697 | 1.3 -> 2.15 | 2.02 -> 2.3 |
+
+
+Absolute mean change over warm steps:
+
+**curvature 1/m, mean |change| over warm steps, absolute: old (derived) -> new (action)**
+
+| case | original | tesla | gm | toyota3 | ram | hyundai2 |
+|---|---|---|---|---|---|---|
+| ctl_noise1 | 4.7e-05 -> 4.77e-05 | 2.6e-05 -> 5.05e-05 | 0.00019 -> 0.000233 | 4e-06 -> 4.22e-06 | 6.6e-05 -> 0.000104 | 2.4e-05 -> 2.06e-05 |
+| cal_zero | 0.000314 -> 0.000672 | 0.00307 -> 0.00723 | 0.00251 -> 0.00724 | 0.000103 -> 0.000313 | 0.00129 -> 0.00149 | 0.000396 -> 0.000179 |
+| cal_yaw_+1 | 0.000644 -> 0.00158 | 0.00179 -> 0.0029 | 0.00164 -> 0.00312 | 0.000142 -> 0.000887 | 0.00114 -> 0.00138 | 0.000814 -> 0.00235 |
+| cal_yaw_-1 | 0.000822 -> 0.00117 | 0.00187 -> 0.0043 | 0.002 -> 0.00302 | 0.000264 -> 0.00111 | 0.00115 -> 0.0015 | 0.00165 -> 0.00214 |
+| cal_pitch_+1 | 0.000187 -> 0.000113 | 0.000278 -> 0.000227 | 0.000963 -> 0.00199 | 6.08e-05 -> 9.23e-05 | 0.00048 -> 0.000676 | 0.00049 -> 0.000154 |
+| cal_pitch_-1 | 0.000123 -> 0.000166 | 0.000194 -> 0.000759 | 0.000992 -> 0.00283 | 2.67e-05 -> 4.28e-05 | 0.000394 -> 0.000532 | 0.000245 -> 0.000227 |
+| wide_lag2 | 1.23e-05 -> 1.16e-05 | 1.59e-05 -> 1.11e-05 | 0.000177 -> 0.000174 | 1.79e-06 -> 1.74e-06 | 9.04e-05 -> 6.96e-05 | 2.38e-05 -> 2.29e-05 |
+| wide_frozen | 4.75e-05 -> 3.31e-05 | 9.7e-05 -> 0.000157 | 0.000922 -> 0.0011 | 8.08e-06 -> 1.17e-05 | 0.00022 -> 0.000262 | 8.28e-05 -> 6.4e-05 |
+| wide_grey | 8.32e-05 -> 0.000162 | 0.000225 -> 0.000104 | 0.00124 -> 0.000906 | 2.38e-05 -> 1.51e-05 | 0.000426 -> 0.000338 | 0.00014 -> 0.000173 |
+| narrow_frozen | 0.00327 -> 0.00333 | 0.000848 -> 0.00112 | 0.0243 -> 0.0253 | 0.000318 -> 0.000324 | 0.0119 -> 0.0103 | 0.00128 -> 0.00145 |
+| one_narrow | 2.01e-05 -> 3.03e-05 | 6.81e-05 -> 7.89e-05 | 0.000882 -> 0.000593 | 4.4e-06 -> 6.21e-06 | 0.000232 -> 0.000175 | 5.06e-05 -> 5.31e-05 |
+| one_wide | 0.000286 -> 0.000289 | 0.00139 -> 0.00309 | 0.00262 -> 0.00605 | 0.000163 -> 0.00123 | 0.00124 -> 0.00129 | 0.00085 -> 0.0045 |
+| ios_narrowsrc | 0.000362 -> 0.000717 | 0.00304 -> 0.00693 | 0.0139 -> 0.00707 | 0.000393 -> 0.000314 | 0.00508 -> 0.00243 | 0.00067 -> 0.000524 |
+| ios_narrowsrc_truef | 0.000325 -> 0.0007 | 0.00302 -> 0.00715 | 0.00247 -> 0.00649 | 0.000104 -> 0.000295 | 0.00127 -> 0.00144 | 0.000406 -> 0.000201 |
+| drop5_repeat | 0.000356 -> 0.000225 | 0.000103 -> 8.79e-05 | 0.00228 -> 0.00176 | 3.61e-05 -> 2.01e-05 | 0.001 -> 0.000545 | 0.000146 -> 0.000129 |
+| drop2_skip | 0.00274 -> 0.00503 | 0.000653 -> 0.00167 | 0.0132 -> 0.0156 | 0.000237 -> 0.000353 | 0.00528 -> 0.00625 | 0.000557 -> 0.00144 |
+| img_down2 | 5.83e-05 -> 7.31e-05 | 9.98e-05 -> 7.66e-05 | 0.000344 -> 0.000457 | 1.22e-05 -> 1.14e-05 | 0.000131 -> 0.000141 | 5.83e-05 -> 6.45e-05 |
+
+**desired accel m/s^2, mean |change| over warm steps, absolute: old (derived) -> new (action)**
+
+| case | original | tesla | gm | toyota3 | ram | hyundai2 |
+|---|---|---|---|---|---|---|
+| ctl_noise1 | 0.014 -> 0.0126 | 0.013 -> 0.00938 | 0.0081 -> 0.00672 | 0.0023 -> 0.00141 | 0.015 -> 0.0106 | 0.01 -> 0.00484 |
+| cal_zero | 0.48 -> 0.112 | 0.321 -> 0.203 | 0.109 -> 0.187 | 0.0688 -> 0.101 | 0.238 -> 0.42 | 0.2 -> 0.139 |
+| cal_yaw_+1 | 0.0556 -> 0.0252 | 0.0413 -> 0.0175 | 0.0552 -> 0.0343 | 0.0451 -> 0.0179 | 0.0717 -> 0.0597 | 0.06 -> 0.0223 |
+| cal_yaw_-1 | 0.0872 -> 0.0314 | 0.0508 -> 0.0404 | 0.0341 -> 0.0238 | 0.0517 -> 0.0505 | 0.174 -> 0.0395 | 0.0954 -> 0.0366 |
+| cal_pitch_+1 | 0.725 -> 0.134 | 0.602 -> 0.214 | 0.134 -> 0.0702 | 0.704 -> 0.193 | 0.558 -> 0.141 | 0.281 -> 0.143 |
+| cal_pitch_-1 | 0.116 -> 0.183 | 0.153 -> 0.168 | 0.171 -> 0.0988 | 0.0669 -> 0.11 | 0.0905 -> 0.14 | 0.113 -> 0.0932 |
+| wide_lag2 | 0.00293 -> 0.00194 | 0.00389 -> 0.00153 | 0.00599 -> 0.00345 | 0.000991 -> 0.000583 | 0.00726 -> 0.00817 | 0.00666 -> 0.00274 |
+| wide_frozen | 0.0294 -> 0.0212 | 0.0312 -> 0.021 | 0.0441 -> 0.023 | 0.0115 -> 0.0116 | 0.0355 -> 0.0215 | 0.0679 -> 0.027 |
+| wide_grey | 0.0665 -> 0.0397 | 0.0657 -> 0.0175 | 0.0597 -> 0.0285 | 0.0101 -> 0.00816 | 0.069 -> 0.044 | 0.0561 -> 0.0235 |
+| narrow_frozen | 0.305 -> 0.22 | 0.985 -> 0.797 | 0.633 -> 0.588 | 0.109 -> 0.162 | 1.17 -> 1.11 | 0.533 -> 0.246 |
+| one_narrow | 0.0171 -> 0.00934 | 0.0268 -> 0.0162 | 0.0384 -> 0.0217 | 0.00614 -> 0.00316 | 0.037 -> 0.0299 | 0.0323 -> 0.00851 |
+| one_wide | 0.263 -> 0.129 | 0.26 -> 0.341 | 0.168 -> 0.175 | 0.0814 -> 0.0284 | 0.188 -> 0.294 | 0.277 -> 0.137 |
+| ios_narrowsrc | 0.459 -> 0.0991 | 0.265 -> 0.184 | 0.304 -> 0.369 | 0.115 -> 0.255 | 0.657 -> 0.645 | 0.132 -> 0.134 |
+| ios_narrowsrc_truef | 0.526 -> 0.113 | 0.296 -> 0.209 | 0.0972 -> 0.177 | 0.0685 -> 0.1 | 0.235 -> 0.403 | 0.205 -> 0.139 |
+| drop5_repeat | 0.0647 -> 0.0288 | 0.0439 -> 0.0536 | 0.0439 -> 0.0517 | 0.0168 -> 0.00545 | 0.11 -> 0.08 | 0.0638 -> 0.0488 |
+| drop2_skip | 0.615 -> 0.407 | 1.01 -> 1.22 | 1.09 -> 0.797 | 0.135 -> 0.155 | 0.383 -> 0.355 | 0.699 -> 0.773 |
+| img_down2 | 0.035 -> 0.0225 | 0.042 -> 0.0243 | 0.0161 -> 0.0104 | 0.0043 -> 0.00733 | 0.0267 -> 0.0222 | 0.0279 -> 0.00996 |
+
+
+## Independent check with shifted images
+A second check that does not use this directory's warp or case code: the stored model-input planes of the reference (already warped with the logged calibration) were shifted by whole pixels with edge replication, 16 rows or columns for the narrow input and 8 for the wide input, which is what a 2 degree pitch or yaw error does to first order (check 3 above measured 32 rows / columns in the full-size narrow view). 600 steps, warm steps 100..599, mean |change|. "case" is the proper re-warp from the tables above.
+
+| clip, model | quantity | shifted images +2 / -2 deg | case +2 / -2 deg |
+|---|---|---|---|
+| original, new | curvature, yaw (1/m) | 0.00391 / 0.00369 | 0.00384 / 0.00361 |
+| original, old | curvature, yaw (1/m) | 0.00077 / 0.00142 | 0.00077 / 0.00140 |
+| gm, new | curvature, yaw (1/m) | 0.00887 / 0.00874 | 0.00710 / 0.00700 |
+| original, new | acceleration, pitch (m/s^2) | 0.151 / 0.214 | 0.136 / 0.224 |
+| original, old | acceleration, pitch (m/s^2) | 0.566 / 0.146 | 0.516 / 0.166 |
+| gm, new | acceleration, pitch (m/s^2) | 0.072 / 0.164 | 0.092 / 0.150 |
+| original, new | plan x at 10 s, pitch (m) | 7.2 / 11.8 | 3.9 / 12.5 |
+| original, old | plan x at 10 s, pitch (m) | 29.9 / 10.5 | 24.9 / 11.8 |
+
+Both ways give the same reading: on the new model the yaw response is larger and the same size for both signs, and positive pitch no longer moves acceleration or plan x more than negative pitch. Setting the wide input to grey (no warp involved) reproduces the `wide_grey` case to all printed digits on original (new and old) and gm (new). The unperturbed runs reproduce the stored references with max abs difference 0.
+
+## Not checked (openpilot 1.0 study)
+- Everything in the earlier "Not checked" lists still applies: closed loop, thresholds, an iPhone camera, daylight / city / other sensors beyond these six clips, lens distortion, rolling shutter, Core ML / float16.
+- Only the 33-case reduced set was run on the new model. The old study's extra cases for the original clip (focal 2 and 10 percent, pitch +-0.5 and +-5, roll, `drop2_repeat`, `drop5_skip`, gain, blur, `img_down4`, `lag_wide1`) were re-run on the OLD model only, as the reproduction check; they were not run on the new model.
+- The old model was not re-run on the five other clips: their old numbers are those printed in this file.
+- Distance to the device's own modelV2 for the new model's perturbed runs is stored in the per-clip tables that `more_report.py` prints (`devtable`); I did not read or compare them.
+- Why the new model reacts differently (pitch asymmetry gone, yaw stronger, wide-input multiples smaller on some clips, plan-formula outputs far more sensitive than the action output) was not investigated. No test separates a change in weights from a change in how curvature and acceleration are read out of the outputs, apart from the plan-formula column.
+- The noise floor is one draw (seed 0) per clip and model; its spread was not measured here (`real_footage/RESULTS.md` has other seeds for the floor only).
+- Old and new turn-step sets differ (73 / 239 / 117 against 77 / 205 / 114 steps); multiples on turn steps compare each model with its own floor on its own turn steps.
+
+## Files and how to run (openpilot 1.0 study)
+- `pe_common.py` reads state shapes, output slices and the driving quantities from the model (`RF_MODEL`, `RF_TAG`; `PE_THREADS`, `PE_FRAMES`, `PE_OUT`). For a model with an `action` output every result also holds `curv_plan` / `acc_plan`. With the old model everything behaves as before (reproduction above).
+- `check_reference.py` takes the reference of the chosen model (`real_reference_fp32[_<tag>].npz`). `run_all.py`, `check_images.py`, `report.py` unchanged in use. `run_clip_pe.sh <clip_dir> <python>` now honours `PE_OUT`, `PE_FRAMES`, `PE_THREADS` and keeps frames it did not decode itself.
+- `more_report.py NAME=DIR ... [--headline] [--json PATH]`: plan-formula rows are added automatically; `--json` writes mean, worst and multiple of the floor per clip, case, step set and metric.
+- `compare_old_new.py NEW.json`: reads the old multiples from the text of this file (before this section) and prints the old -> new tables and the absolute tables above.
+- Example, new model, one clip: `RF_SCRATCH=<clip dir> RF_MODEL=<new fp32 onnx> RF_TAG= PE_OUT=<out> PE_FRAMES=<frames> PE_THREADS=1 sh run_clip_pe.sh <clip dir> <python>`; old model: `RF_MODEL=<old fp32 onnx> RF_TAG=old`. Each clip took 8 to 9 minutes with two processes of one thread (the other job on the machine shared the 4 cores). Python was run with `-I`.

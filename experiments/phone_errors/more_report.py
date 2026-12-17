@@ -1,11 +1,14 @@
 """Markdown tables for the "More clips" study, from $PE/more/*.npz written by `run_all.py more`.
-Usage: python -I more_report.py NAME=DIR [NAME=DIR ...]    (DIR = the phone_errors output directory of each clip, i.e. $RF_SCRATCH/phone_errors or $PE_OUT)
+Usage: python -I more_report.py NAME=DIR [NAME=DIR ...] [--short-dev] [--headline] [--abs] [--json PATH]    (DIR = the phone_errors output directory of each clip, i.e. $RF_SCRATCH/phone_errors or $PE_OUT)
 No imports from pe_common (that module reads one clip at import time). Warm steps = 100..599. 'turn' steps = warm steps where the
 UNPERTURBED run's |desired curvature| > TURN_CURV (0.01 1/m); 'rest' = the other warm steps. Change = |perturbed - unperturbed| per step, then mean / worst."""
 import os, sys, glob, json
 import numpy as np
 TURN_CURV = 0.01
 KEYS = [("curv", "curvature 1/m"), ("acc", "desired accel m/s^2"), ("x10", "plan x @10s m"), ("y10", "plan y @10s m"), ("lane", "lane prob"), ("lead", "lead prob")]
+# model with an `action` output (openpilot 1.0): "curv" / "acc" are the action branch (what openpilot 1.0 uses); the plan-formula values of the same
+# outputs are the extra keys below (added to KEYS in __main__ when every clip has them). For the v0.11.2 model curv / acc are plan-derived already.
+KEYS_PLAN = [("curv_plan", "curvature, plan formula 1/m"), ("acc_plan", "desired accel, plan formula m/s^2")]
 g = lambda x: "%.2g" % x
 def load(d):
     b = np.load(f"{d}/more/_base.npz"); base = {k[2:]: b[k] for k in b.files if k.startswith("q_")}
@@ -68,7 +71,7 @@ def headline(C):
     """compact table: mean change as a multiple of the clip's own noise floor, for curvature and desired acceleration, all warm steps per clip and turn steps for clips with turns"""
     tn = [n for n, c in C.items() if masks(c)["turn"].sum() >= 20]
     cols = [(n, "all") for n in C] + [(n, "turn") for n in tn]
-    for k, label in KEYS[:2]:
+    for k, label in KEYS[:2] + KEYS[6:]:
         print("\n**%s**, mean |change| / mean |change| of `ctl_noise1` (floor in the first row, absolute)\n\n| case | %s |\n|---|%s" % (label, " | ".join(n if s == "all" else n + " turn steps" for n, s in cols), "---|" * len(cols)))
         print("| floor (ctl_noise1), absolute | %s |" % " | ".join(g(change(C[n], "ctl_noise1", masks(C[n])[s])[k][0]) for n, s in cols))
         for r in HEAD_ROWS:
@@ -84,10 +87,23 @@ def ratio_tables(C, sub, names, title):
 
 if __name__ == "__main__":
     # flags: --short-dev (fewer rows in the device tables), --abs (also print absolute cross-clip tables)
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]; short = "--short-dev" in sys.argv
+    args = [a for a in sys.argv[1:] if "=" in a and not a.startswith("--")]; short = "--short-dev" in sys.argv
     C = {}
     for a in args:
         n, d = a.split("=", 1); C[n] = load(d)
+    if all("curv_plan" in c["base"] for c in C.values()): KEYS.extend(KEYS_PLAN)
+    if "--json" in sys.argv:       # --json PATH: write {clip: {case: {sub: {key: [mean change, worst change, mean change / mean change of ctl_noise1]}}}}
+        out = {}
+        for n, c in C.items():
+            out[n] = {}
+            for sub, m in masks(c).items():
+                if m.sum() < 20 and sub != "all": continue
+                fl = change(c, "ctl_noise1", m)
+                for case in c["cases"]:
+                    r = change(c, case, m); out[n].setdefault(case, {})[sub] = {k: [r[k][0], r[k][1], r[k][0] / fl[k][0] if fl[k][0] else None] for k, _ in KEYS}
+                out[n].setdefault("_floor", {})[sub] = {k: fl[k][0] for k, _ in KEYS}
+                out[n]["_steps"] = {**out[n].get("_steps", {}), sub: int(m.sum())}
+        json.dump(out, open(sys.argv[sys.argv.index("--json") + 1], "w"), indent=1)
     if "--headline" in sys.argv: headline(C); sys.exit()
     for n, c in C.items():
         w = masks(c); v = c["v"]

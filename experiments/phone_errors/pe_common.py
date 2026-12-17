@@ -1,13 +1,18 @@
 """Shared harness for the phone-error experiments: warp with the C core, run the fp32 model with state carried, metrics.
 
 Everything lives in $RF_SCRATCH (read-only inputs from experiments/real_footage) and $RF_SCRATCH/phone_errors (our outputs; $PE_OUT overrides).
+Model (as in experiments/real_footage/rf_common.py): $RF_MODEL = float32 ONNX (default models/driving_supercombo_fp32.onnx), $RF_TAG = suffix of the
+stored reference ("" or e.g. "old": real_reference_fp32_old.npz). State shapes, output slices and the driving quantities come from the model file:
+the `action` branch for a model that has an `action` output (openpilot 1.0; the plan formula is then an extra column curv_plan / acc_plan),
+the plan branch for the v0.11.2 model. $PE_FRAMES: directory of the decoded NV12 frames (default: $RF_SCRATCH if it holds f_nv12.bin, else $PE_OUT/frames).
+$PE_THREADS: onnxruntime intra-op threads (default 2).
 """
 import os, sys, ctypes, subprocess, pickle, json
 import numpy as np
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "experiments", "real_footage"))
 import rf_common as rc                               # reads RF_SCRATCH
-from rf_common import driving_quantities, METRICS
+from rf_common import driving_quantities, METRICS, METRICS_PLAN
 SCRATCH = rc.SCRATCH
 OUT = os.environ.get("PE_OUT", os.path.join(SCRATCH, "phone_errors")); os.makedirs(OUT, exist_ok=True)   # PE_OUT: write elsewhere (e.g. to leave an existing phone_errors/ untouched)
 RES = os.path.join(OUT, "results"); os.makedirs(RES, exist_ok=True)
@@ -19,7 +24,10 @@ W, H, F_NARROW, F_WIDE, CAM_KEY = rc.camera_config(LOG["dev"], LOG["sensor"], LO
 NF = 600
 FSIZE = W * H * 3 // 2
 WARM = slice(100, None)
-MODEL = os.path.join(ROOT, "models", "driving_supercombo_fp32.onnx")
+MODEL = rc.MODEL_FP32
+LAYOUT = rc.load_layout(MODEL)          # slices, state shapes, has_action: from the model file
+HAS_PLAN_COL = LAYOUT["has_action"]    # model with an `action` output: curv_plan / acc_plan are produced as well
+THREADS = int(os.environ.get("PE_THREADS", 2))
 
 def K_of(f, w=W, h=H):
     return np.array([[f, 0, w / 2], [0, f, h / 2], [0, 0, 1]])
@@ -54,7 +62,7 @@ def c_warp(nv12, m, w=W, h=H):
 # ---- data
 META = np.load(f"{SCRATCH}/real_meta.npz"); V_EGO = META["v_ego"].astype(np.float64); RPY0 = META["rpy"].astype(np.float32)
 # decoded NV12 frames (first NF frames of fcamera.hevc / ecamera.hevc): in $RF_SCRATCH if present (original clip), else in $RF_SCRATCH/phone_errors/frames
-FRAMES = SCRATCH if os.path.exists(f"{SCRATCH}/f_nv12.bin") else os.path.join(OUT, "frames")
+FRAMES = os.environ.get("PE_FRAMES") or (SCRATCH if os.path.exists(f"{SCRATCH}/f_nv12.bin") else os.path.join(OUT, "frames"))
 _raw = {}
 def raw(cam):          # 0 narrow, 1 wide
     if cam not in _raw: _raw[cam] = np.memmap(f"{FRAMES}/{'fe'[cam]}_nv12.bin", np.uint8, "r")
@@ -106,17 +114,18 @@ def baseline_inputs(rpy=RPY0, fn=F_NARROW, fw=F_WIDE):
 import onnxruntime as ort
 _sess = None
 def run_model(frames, run_mask=None):
-    """float32 model, state from zeros and carried, desire zeros, traffic_convention [1,0], action_t [0.2,0.5], as in build_reference.py.
+    """float32 model, state from zeros and carried (shapes from the model), desire zeros, traffic_convention [1,0], action_t [0.2,0.5], as in build_reference.py.
     run_mask: bool [N]; steps with False are not run (model skipped) and the previous outputs are held."""
     global _sess
     if _sess is None:
-        so = ort.SessionOptions(); so.intra_op_num_threads = 4
+        so = ort.SessionOptions(); so.intra_op_num_threads = THREADS
         _sess = ort.InferenceSession(MODEL, so, providers=["CPUExecutionProvider"])
     outs = [o.name for o in _sess.get_outputs()]
+    T = {"tensor(uint8)": np.uint8, "tensor(float16)": np.float16, "tensor(float)": np.float32}
     n = len(frames)
     desire = np.zeros(8, np.float32)
     tc = np.array([[1, 0]], np.float32); at = np.array([[0.2, 0.5]], np.float32)
-    st = {"state_img_q": np.zeros((2, 5, 6, 128, 256), np.uint8), "state_desire_q": np.zeros((100, 1, 8), np.float32), "state_feat_q": np.zeros((96, 1, 512), np.float32)}
+    st = {i.name: np.zeros(i.shape, T[i.type]) for i in _sess.get_inputs() if "next_" + i.name in outs}
     res = []; last = None
     for t in range(n):
         if run_mask is not None and not run_mask[t] and last is not None:
@@ -138,11 +147,11 @@ HAS_ACTION = any(_mm[int(_nar[i])].get("has_action", True) for i in DEV_OK)
 
 # ---- metrics
 def quantities(outputs):
-    return driving_quantities(outputs, V_EGO)
+    return driving_quantities(outputs, V_EGO, LAYOUT)
 
 def vs_baseline(qp, qb):
     r = {}
-    for name, k in METRICS:
+    for name, k in METRICS + (METRICS_PLAN if HAS_PLAN_COL else []):
         d = np.abs(qp[k][WARM] - qb[k][WARM]); r[k] = [float(d.mean()), float(d.max())]
     dc = qp["curv"][WARM] - qb["curv"][WARM]; la = V_EGO[WARM] ** 2 * dc
     r["latacc"] = [float(np.abs(la).mean()), float(np.abs(la).max())]
