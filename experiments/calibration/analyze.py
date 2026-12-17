@@ -58,6 +58,13 @@ def trace_metrics(r):
     last = slice(n - NF + 100, n)
     m["last_pass_100_599_used_err_abs_mean_pitch_yaw"] = np.abs(used_err[last, 1:]).mean(0).tolist()
     m["last_pass_100_599_used_err_max_abs_pitch_yaw"] = np.abs(used_err[last, 1:]).max(0).tolist()
+    # what the samples of the last pass vote for: new_rpy (observation composed with the angles in use) minus logged, over the gated steps 100-599 of the last pass.
+    # Close to 0 while the angles in use are still off = the estimate lags (history of earlier blocks in the average); equal to the error in use = the observation does not react.
+    gl = r["gated"][last]
+    if gl.sum() > 1:
+        v = (r["new_rpy"][last][gl][:, 1:] - np.tile(LOG_RPY, (loops, 1))[last][gl][:, 1:]) / DEG
+        m["last_pass_gated_vote_minus_logged_mean_pitch_yaw"] = v.mean(0).tolist(); m["last_pass_gated_vote_n"] = int(gl.sum())
+        m["last_pass_gated_used_err_mean_pitch_yaw"] = used_err[last][gl][:, 1:].mean(0).tolist()
     m["last_pass_end_gated_blocks"] = int(r["valid_blocks"][-1])
     # fraction of steps with status calibrated
     m["frac_steps_calibrated"] = float((r["status"] == cc.CAL).mean())

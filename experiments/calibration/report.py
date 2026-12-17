@@ -1,12 +1,14 @@
 """Print the Markdown tables of RESULTS.md from the per-clip summaries.
-Usage: python -I report.py name=<clip dir> name=<clip dir> ...      (reads <clip>/calibration/results/summary.json and obs_check.json; no cal_common import)
+Usage: [RF_TAG=<tag>] python -I report.py name=<clip dir> name=<clip dir> ...      (reads <clip>/calibration/results[_<RF_TAG>]/summary.json and obs_check.json; no cal_common import)
+For the openpilot 1.0 repeat (new model next to the old one, extra tables) use report_1_0.py.
 Optional: CAL_PLOT=<png path> writes one small PNG (angle in use minus logged, versus time, zero start, unmodified-with-loops and short-block variants).
 """
 import sys, os, json
 import numpy as np
 clips = [a.split("=", 1) for a in sys.argv[1:]]
-SUM = {n: json.load(open(f"{d}/calibration/results/summary.json")) for n, d in clips}
-OBS = {n: json.load(open(f"{d}/calibration/results/obs_check.json")) for n, d in clips}
+RD = "results" + ("_" + os.environ["RF_TAG"] if os.environ.get("RF_TAG") else "")
+SUM = {n: json.load(open(f"{d}/calibration/{RD}/summary.json")) for n, d in clips}
+OBS = {n: json.load(open(f"{d}/calibration/{RD}/obs_check.json")) for n, d in clips}
 names = [n for n, _ in clips]
 def f(x, p=2): return "-" if x is None else ("%." + str(p) + "f") % x
 def g(x): return "-" if x is None else ("%.2g" % x)
@@ -31,7 +33,8 @@ for n in names:
     fc = rl["first_calibrated"]
     row(n, "%s, %d blocks, %s" % (errs(r1), r1["final_valid_blocks"], STATUS[r1["final_status"]]), "never" if fc is None else "%s s (%s s)" % (f(fc["t_s"], 0), f(fc["gated_s"], 0)),
         "%s / %s" % tuple(f(x, 2) for x in rl["last_pass_100_599_used_err_abs_mean_pitch_yaw"]), "%s / %s" % (f(worst[0], 2), f(worst[1], 2)),
-        ratios(D, "clL_zero last pass 100-599 vs reference", "noiseL last pass 100-599 vs openL_logged last pass"), ratios(D, "open_zero vs reference, steps 100-599", "noise1 vs reference, steps 100-599"))
+        ratios(D, "clL_zero last pass 100-599 vs reference", "noiseL last pass 100-599 vs openL_logged last pass" if "noiseL last pass 100-599 vs openL_logged last pass" in D else "noise1 vs reference, steps 100-599"),
+        ratios(D, "open_zero vs reference, steps 100-599", "noise1 vs reference, steps 100-599"))
 print()
 print("### Clips and gating (logged-calibration reference run, one 600-step pass)")
 hdr("clip", "device / sensor", "logged calibration at frame 0: roll / pitch / yaw (deg)", "frames with speed + yaw-rate gate met (of 600)", "of those in steps 100-599", "also trans-angle std < 0.25 deg", "median trans-angle std (deg)", "loops used in the loop variant")

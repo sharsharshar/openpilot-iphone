@@ -25,8 +25,9 @@ def load(name, path):
 def mod(name, **kw):
     m = types.ModuleType(name); m.__dict__.update(kw); sys.modules[name] = m; return m
 class Status: uncalibrated, calibrated, invalid, recalibrating = 0, 1, 2, 3          # cereal log.capnp ExtrinsicsCalibration.Status @0..@3
-class _Log: class ExtrinsicsCalibration: pass
-_Log.ExtrinsicsCalibration.Status = Status
+class _ExtrinsicsCalibration: pass
+_ExtrinsicsCalibration.Status = Status
+class _Log: ExtrinsicsCalibration = _ExtrinsicsCalibration
 class _Msg:
     def __init__(self): self.extrinsicsCalibration = types.SimpleNamespace()
 for n in ("openpilot", "openpilot.cereal", "openpilot.common", "openpilot.common.transformations", "opendbc", "opendbc.car"): mod(n)
@@ -93,14 +94,14 @@ def compare(a, b, worst):
 def run_both(seq, device, rpy_init=None):
     """seq: iterable of (v_ego, trans, rot, wide, trans_std, rt, rt_std)"""
     U = load_upstream(device).Calibrator(param_put=False); P = cc.Calibrator(mici=(device == "mici"))
-    worst = {}; n = 0
+    worst = {}; n = 0; recal = 0
     for v, trans, rot, wide, tstd, rt, rtstd in seq:
         U.handle_v_ego(v); P.handle_v_ego(v)
         ru = U.handle_cam_odom(list(trans), list(rot), list(wide), list(tstd), list(rt), list(rtstd))
         rp = P.handle_cam_odom(list(trans), list(rot), list(wide), list(tstd), list(rt), list(rtstd))
         assert (ru is None) == (rp is None), "gating differs at step %d" % n
-        compare(state(U, ru, v), state(P, rp, v), worst); n += 1
-    return n, worst
+        compare(state(U, ru, v), state(P, rp, v), worst); n += 1; recal += int(U.cal_status == Status.recalibrating)
+    return n, worst, recal
 def fmt(worst): return "max |diff| per field: " + ", ".join("%s %.3g" % (k, v) for k, v in worst.items() if v > 0) if any(v > 0 for v in worst.values()) else "all compared fields identical (max |diff| 0)"
 
 # ---- 3. synthetic sequences (cases of upstream test_calibrationd.py)
@@ -121,7 +122,7 @@ cases = {
 }
 for name, sq in cases.items():
     for dev in ("tici", "mici"):
-        n, w = run_both(sq, dev); print("  %-46s %-5s %5d steps: %s" % (name, dev, n, fmt(w)))
+        n, w, rc_ = run_both(sq, dev); print("  %-46s %-5s %5d steps (upstream status 'recalibrating' on %d of them): %s" % (name, dev, n, rc_, fmt(w)))
 
 # ---- 4. recorded sequences
 print("== 4. recorded sequences: the model outputs (pose, wide_from_device_euler, road_transform) and vEgo of the closed-loop replays")
@@ -130,13 +131,13 @@ for spec in sys.argv[2:]:
     import pickle
     V_EGO = np.load(f"{clipdir}/real_meta.npz")["v_ego"].astype(np.float64); lg = pickle.load(open(f"{clipdir}/log.pkl", "rb"))
     dev = "mici" if (lg["dev"] == "mici" or (lg["dev"] in ("unknown", None) and lg.get("init") == "mici")) else "tici"       # same rule as cal_common.MICI
-    tot = 0; worst_all = {}
+    tot = 0; worst_all = {}; recal_tot = 0
     for p in sorted(glob.glob(f"{resdir}/clL_*.npz")):
         r = np.load(p); pose = r["pose30"].astype(np.float64)       # [steps, 30] = pose(12) wide(6) road_transform(12), the row slice P0:P1
         sq = []
         for k, row in enumerate(pose):
             pz, wd, rt = row[:12], row[12:18], row[18:30]
             sq.append((V_EGO[k % cc.NF], pz[:3], pz[3:6], wd[:3], np.exp(np.clip(pz[6:9], -np.inf, 11)), rt[:3], np.exp(np.clip(rt[6:9], -np.inf, 11))))
-        n, w = run_both(sq, dev); tot += n
+        n, w, rc_ = run_both(sq, dev); tot += n; recal_tot = locals().get('recal_tot', 0) + rc_
         for k, v in w.items(): worst_all[k] = max(worst_all.get(k, 0.0), v)
-    print("  %-40s device %-5s %d steps over %d runs: %s" % (os.path.basename(clipdir.rstrip("/")), dev, tot, len(glob.glob(f"{resdir}/clL_*.npz")), fmt(worst_all)))
+    print("  %-10s device %-5s %6d steps over %d runs (upstream 'recalibrating' on %d steps): %s" % (os.path.basename(clipdir.rstrip("/")), dev, tot, len(glob.glob(f"{resdir}/clL_*.npz")), recal_tot, fmt(worst_all)))

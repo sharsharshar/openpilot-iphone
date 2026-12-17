@@ -181,6 +181,28 @@ for n in names:
         "%s vs %s" % (pm(ml["last_pass_100_599_used_err_abs_mean_pitch_yaw"]) if ml else "-", QUOTED[n]["settled"]),
         "%s vs %s" % (pm(wr.max(0)) if len(wr) else "-", QUOTED[n]["worst"]), "%s vs %s" % (rat, QUOTED[n]["settled_ratio"]))
 
+print("\n### R10. How much of a fixed yaw / pitch offset one observation removes, by size of the offset (fixed warp = logged + offset, no feedback, steps 100-599, gated frames, medians). Cell: fraction removed (corrected angle minus logged, deg). Both models, the same runs")
+YAWS = ["yaw-5", "yaw-3", "yaw-2", "yaw-1", "yaw-0.5", "yaw+0.5", "yaw+1", "yaw+2", "yaw+3", "yaw+5"]; PITS = ["pitch-5", "pitch-2", "pitch-1", "pitch+1", "pitch+2", "pitch+5"]
+for t, tl in (("", "NEW model"), ("old", "OLD model (re-run in this repeat)")):
+    for lab, lst in (("yaw", YAWS), ("pitch", PITS)):
+        print(f"\n{tl}, {lab} offsets:")
+        hdr("clip", *lst)
+        for n in names:
+            cells = []
+            for k in lst:
+                v = SUM[t][n]["sign"].get(k) if SUM[t][n] else None
+                cells.append("-" if not v else "%s (%s)" % (f(v["fraction_of_offset_removed"], 2), f(v["new_minus_logged_pitch_yaw_deg_median"][1 if lab == "yaw" else 0], 2)))
+            row(n, *cells)
+
+print("\n### R11. What the samples of the last pass vote for (loop variant, NEW model): mean over gated steps 100-599 of the last pass of (observation composed with the angles in use) minus logged, next to the mean error of the angles in use over the same steps (pitch / yaw, deg)")
+hdr("clip", *STARTS)
+for n in names:
+    cells = []
+    for s_ in STARTS:
+        m = SUM[""][n]["runs"].get(f"clL_{s_}")
+        cells.append("-" if not m or "last_pass_gated_vote_minus_logged_mean_pitch_yaw" not in m else "%s vs %s" % (pm(m["last_pass_gated_vote_minus_logged_mean_pitch_yaw"]), pm(m["last_pass_gated_used_err_mean_pitch_yaw"])))
+    row(n, *cells)
+
 if os.environ.get("CAL_PLOT"):
     from PIL import Image, ImageDraw
     Wd, Hd = 1100, 150 * len(names) + 50; im = Image.new("RGB", (Wd, Hd), "white"); dr = ImageDraw.Draw(im)
