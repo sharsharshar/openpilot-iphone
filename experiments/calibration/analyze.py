@@ -45,6 +45,9 @@ def trace_metrics(r):
     m["stays_within"] = tw
     cal_steps = np.where(r["status"] == cc.CAL)[0]
     m["first_calibrated"] = None if len(cal_steps) == 0 else {"t_s": float(cal_steps[0] / 20), "gated_s": float(gated_cum[cal_steps[0]] / 20)}
+    ch = np.where(np.abs(r["rpy_used"] - r["rpy_used"][0]).max(1) > 0)[0]       # first step with a warp angle different from the start angle
+    m["first_applied_step"] = int(ch[0]) if len(ch) else None; m["first_applied_t_s"] = float(ch[0] / 20) if len(ch) else None
+    m["first_applied_gated_s"] = float(gated_cum[ch[0] - 1] / 20) if len(ch) and ch[0] > 0 else None
     m["first_valid_block_step"] = int(np.argmax(r["valid_blocks"] > 0)) if (r["valid_blocks"] > 0).any() else None
     ck = {}
     for t in (5, 10, 15, 20, 25, 30, 40, 60, 90, 120, 150, 180, 240):
@@ -63,11 +66,11 @@ def trace_metrics(r):
     return m
 
 ref = load("open_logged")
-S = {"clip": os.path.basename(cc.CLIP.rstrip("/")), "loops": int(os.environ.get("CAL_LOOPS", 4)), "device": cc.LOG["dev"], "init_device": cc.LOG.get("init"), "sensor": cc.LOG["sensor"],
+S = {"model": cc.MODEL, "tag": cc.TAG, "out_len": cc.LAYOUT["out_len"], "clip": os.path.basename(cc.CLIP.rstrip("/")), "loops": int(os.environ.get("CAL_LOOPS", 4)), "device": cc.LOG["dev"], "init_device": cc.LOG.get("init"), "sensor": cc.LOG["sensor"],
      "logged_rpy_deg": (LOG_RPY[0] / DEG).tolist(), "runs": {}, "driving": {}, "sign": {}}
 if ref is not None:
-    stored = np.load(f"{cc.CLIP}/real_reference_fp32.npz")["outputs"]
-    S["reference_check_max_abs_diff_all_2576_outputs_600_steps"] = float(np.abs(ref["outputs"] - stored).max())
+    stored = cc.ref_outputs()
+    S["reference_check_max_abs_diff_all_outputs_600_steps"] = float(np.abs(ref["outputs"] - stored).max())
 warm = slice(100, NF)
 # --- sign / gain from the fixed-angle runs
 for tag in sorted(R):

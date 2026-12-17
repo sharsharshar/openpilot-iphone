@@ -1,5 +1,6 @@
 """Experiment 1: what calibrationd's observation looks like on the stored float32 reference run (warp = the device's logged calibration).
-Needs only log data and real_reference_fp32.npz (no video). Usage: CAL_CLIP_DIR=<clip dir> python -I obs_check.py   -> <clip>/calibration/results/obs_check.json
+Needs only log data and real_reference_fp32.npz (no video). Usage: CAL_CLIP_DIR=<clip dir> [RF_MODEL=<onnx> RF_TAG=<tag>] python -I obs_check.py   -> <clip>/calibration/results[_<tag>]/obs_check.json
+(model, output slices and reference file come from RF_MODEL / RF_TAG, see cal_common.py)
 For every frame: the model's pose output -> observed direction of travel -> new_rpy as in Calibrator.handle_cam_odom (composition with the angles used in the warp,
 which here are the logged ones), compared with the logged calibration; the same from the device's own cameraOdometry (device's model version).
 """
@@ -9,28 +10,30 @@ import numpy as np
 import cal_common as cc
 from cal_common import DEG
 
-out = np.load(f"{cc.CLIP}/real_reference_fp32.npz")["outputs"]
+out = cc.ref_outputs()
 cal = cc.Calibrator(mici=cc.MICI)
 n = cc.NF; warm = np.arange(n) >= 100
 res = {"clip": os.path.basename(cc.CLIP.rstrip("/")), "device": cc.LOG["dev"], "init_device": cc.LOG.get("init"), "sensor": cc.LOG["sensor"], "camera_cfg": str(cc.CFG_KEY)}
 
 def run(source):
     """source: function frame -> dict trans, rot, trans_std, rt_std or None"""
-    err = np.full((n, 3), np.nan); gate = np.zeros(n, bool); certain = np.zeros(n, bool); sp = np.zeros(n, bool); yw = np.zeros(n, bool); ang_std = np.full(n, np.nan)
+    err = np.full((n, 3), np.nan); ang_ok = np.zeros(n, bool); h_ok = np.zeros(n, bool); gate = np.zeros(n, bool); certain = np.zeros(n, bool); sp = np.zeros(n, bool); yw = np.zeros(n, bool); ang_std = np.full(n, np.nan)
     for i in range(n):
         p = source(i)
         if p is None: continue
         cal.v_ego = cc.V_EGO[i]
         s, y, rc_, hc = cal.gates(p["trans"], p["rot"], p["trans_std"], p["rt_std"])
-        sp[i], yw[i] = s, y; gate[i] = s and y; certain[i] = s and y and rc_ and hc
+        sp[i], yw[i] = s, y; ang_ok[i], h_ok[i] = rc_, hc; gate[i] = s and y; certain[i] = s and y and rc_ and hc
         obs, new = cc.observe(cc.RPY_LOG[i], p["trans"])
         err[i] = (cal.sanity_clip(new) - cc.RPY_LOG[i]) / DEG
         ang_std[i] = np.arctan2(p["trans_std"][1], p["trans"][0]) / DEG
+    run.extra = (ang_ok, h_ok)
     return err, gate, certain, sp, yw, ang_std
 
 def summarize(err, gate, certain, sp, yw, ang_std, label):
     d = {"frames": int(np.isfinite(err[:, 0]).sum()), "speed_ok": int(sp.sum()), "yawrate_ok": int(yw.sum()), "gated_speed_and_yawrate": int(gate.sum()), "gated_warm": int((gate & warm).sum()),
-         "also_std_certain": int(certain.sum()), "trans_angle_std_deg_median": float(np.nanmedian(ang_std)), "trans_angle_std_limit_deg": float(np.degrees(cal.MAX_VEL_ANGLE_STD))}
+         "also_std_certain": int(certain.sum()), "gated_warm_angle_std_ok": int((gate & warm & run.extra[0]).sum()), "gated_warm_height_std_ok": int((gate & warm & run.extra[1]).sum()),
+         "angle_std_deg_median_gated_warm": float(np.nanmedian(ang_std[gate & warm])) if (gate & warm).any() else None, "trans_angle_std_deg_median": float(np.nanmedian(ang_std)), "trans_angle_std_limit_deg": float(np.degrees(cal.MAX_VEL_ANGLE_STD))}
     for name, m in (("gated", gate & warm), ("gated_certain", certain & warm), ("all_warm", warm & np.isfinite(err[:, 0]))):
         if m.sum() < 2: d[name] = None; continue
         e = err[m]

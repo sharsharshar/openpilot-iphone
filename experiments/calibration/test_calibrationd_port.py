@@ -1,5 +1,6 @@
 """Checks of the Calibrator port. (1) The cases of upstream selfdrive/locationd/test/test_calibrationd.py (basics, low speed, yaw rate, std rejects,
-auto reset) run against the port; (2) the euler helpers against upstream transformations.py if its path is given in UPSTREAM_TRANSFORMATIONS.
+auto reset; process_messages also checks old_rpy_weight, as upstream does; upstream's test_read_saved_params needs the Params store and has no counterpart
+in the port) run against the port; (2) the euler helpers against upstream transformations.py if its path is given in UPSTREAM_TRANSFORMATIONS.
 Usage: CAL_CLIP_DIR=<any clip dir with calibration/cal_log.pkl> python -I test_calibrationd_port.py"""
 import os, sys, importlib.util
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # -I removes the script directory from sys.path
@@ -11,8 +12,12 @@ BLOCK_SIZE, INPUTS_NEEDED, INPUTS_WANTED = DEFAULTS["BLOCK_SIZE"], DEFAULTS["INP
 MIN_SPEED_FILTER, MAX_YAW_RATE_FILTER = DEFAULTS["MIN_SPEED_FILTER"], DEFAULTS["MAX_YAW_RATE_FILTER"]
 MAX_ALLOWED_PITCH_SPREAD, MAX_ALLOWED_YAW_SPREAD = DEFAULTS["MAX_ALLOWED_PITCH_SPREAD"], DEFAULTS["MAX_ALLOWED_YAW_SPREAD"]
 
+SMOOTH_CYCLES = DEFAULTS["SMOOTH_CYCLES"]
 def process_messages(c, cam_odo_calib, cycles, cam_odo_speed=MIN_SPEED_FILTER + 1, carstate_speed=MIN_SPEED_FILTER + 1, cam_odo_yr=0.0, cam_odo_speed_std=1e-3, cam_odo_height_std=1e-3):
+    old_rpy_weight_prev = 0.0
     for _ in range(cycles):
+        assert (old_rpy_weight_prev - c.old_rpy_weight < 1 / SMOOTH_CYCLES + 1e-3)      # same assertion as upstream test_calibrationd.py process_messages
+        old_rpy_weight_prev = c.old_rpy_weight
         c.handle_v_ego(carstate_speed)
         c.handle_cam_odom([cam_odo_speed, np.sin(cam_odo_calib[2]) * cam_odo_speed, -np.sin(cam_odo_calib[1]) * cam_odo_speed], [0.0, 0.0, cam_odo_yr], [0.0, 0.0, 0.0],
                           [cam_odo_speed_std] * 3, [0.0, 0.0, HEIGHT_INIT.item()], [cam_odo_height_std] * 3)

@@ -5,6 +5,13 @@ The clip directory comes from the environment variable CAL_CLIP_DIR (a directory
 log.pkl, real_meta.npz, real_reference_fp32.npz, rlog.*, decoded NV12 frames f_nv12.bin / e_nv12.bin either in the clip directory or in
 <clip>/calibration/). Everything this experiment writes goes to <clip>/calibration/ (nothing is written into the repo).
 Run with the project python and -I.
+
+Model (generalised for the openpilot 1.0 small model): the same environment variables as experiments/real_footage/rf_common.py.
+  RF_MODEL  float32 ONNX to run (default models/driving_supercombo_fp32.onnx)
+  RF_TAG    "" (default) or e.g. "old": the tag of the model-dependent files (reference real_reference_fp32[_tag].npz, results[_tag]/)
+The output slices (pose, wide_from_device_euler, road_transform), the output length and the shapes of the recurrent state come from the ONNX
+file itself (rf_common.load_layout); driving quantities come from rf_common.driving_quantities (action branch for a model with an `action`
+output, plan branch otherwise). Nothing here is hard coded to one model.
 """
 import os, sys, ctypes, subprocess, pickle, json, time
 import numpy as np
@@ -16,8 +23,17 @@ os.environ["RF_SCRATCH"] = CLIP                      # rf_common reads this at i
 sys.path.insert(0, os.path.join(ROOT, "experiments", "real_footage"))
 import rf_common as rc                                # camera_config, intrinsics, driving_quantities   (not edited, only imported)
 CDIR = os.path.join(CLIP, "calibration"); os.makedirs(CDIR, exist_ok=True)
-RES = os.path.join(CDIR, "results"); os.makedirs(RES, exist_ok=True)
-MODEL = os.path.join(ROOT, "models", "driving_supercombo_fp32.onnx")
+TAG = rc.TAG
+RES = os.path.join(CDIR, "results" + ("_" + TAG if TAG else "")); os.makedirs(RES, exist_ok=True)
+MODEL = rc.MODEL_FP32
+LAYOUT = rc.load_layout(MODEL)                       # slices, out_len, inputs, state shapes, has_action: all from the model file
+_SL = LAYOUT["slices"]
+POSE, WIDE_SL, RT = _SL["pose"], _SL["wide_from_device_euler"], _SL["road_transform"]
+assert POSE[1] == WIDE_SL[0] and WIDE_SL[1] == RT[0], "pose / wide_from_device_euler / road_transform must be adjacent"
+assert (POSE[1] - POSE[0], WIDE_SL[1] - WIDE_SL[0], RT[1] - RT[0]) == (12, 6, 12)
+P0, P1 = POSE[0], RT[1]                              # the 30 values calibrationd needs are row[P0:P1]
+REF_PATH = rc.tagged("real_reference_fp32", ".npz")
+def ref_outputs(): return np.load(REF_PATH)["outputs"]
 NF = 600
 DEG = np.pi / 180
 
@@ -255,10 +271,11 @@ def session():
     return _sess
 
 class Runner:
-    """float32 model with its recurrent state carried, desire zeros, traffic convention [1,0], action_t [0.2,0.5] (as build_reference.py)."""
+    """float32 model with its recurrent state carried (state names and shapes from the model: inputs that have a next_<name> output), desire zeros,
+    traffic convention [1,0], action_t [0.2,0.5] (as build_reference.py)."""
     def __init__(self):
         self.s = session(); self.outs = [o.name for o in self.s.get_outputs()]
-        self.st = {"state_img_q": np.zeros((2, 5, 6, 128, 256), np.uint8), "state_desire_q": np.zeros((100, 1, 8), np.float32), "state_feat_q": np.zeros((96, 1, 512), np.float32)}
+        self.st = {k: np.zeros(shape, LAYOUT["inputs"][k][1]) for k, shape in LAYOUT["state"].items()}
         self.desire = np.zeros(8, np.float32); self.tc = np.array([[1, 0]], np.float32); self.at = np.array([[0.2, 0.5]], np.float32)
     def step(self, frames):
         o = dict(zip(self.outs, self.s.run(self.outs, {"new_img": frames, "desire": self.desire, "traffic_convention": self.tc, "action_t": self.at, **self.st})))
@@ -267,8 +284,9 @@ class Runner:
 
 def safe_exp(x): return np.exp(np.clip(x, -np.inf, 11))
 def split_pose(row):
-    """Parser.parse_mdn on the pose / wide_from_device_euler / road_transform slices (parse_model_outputs.py), mean and std (std = safe_exp(raw))."""
-    pose = row[87:99]; wide = row[99:105]; rt = row[105:117]
+    """Parser.parse_mdn on the pose / wide_from_device_euler / road_transform slices (parse_model_outputs.py), mean and std (std = safe_exp(raw)).
+    The slices come from the model's own output_slices (old model 87:99 / 99:105 / 105:117, openpilot 1.0 model 887:899 / 899:905 / 905:917)."""
+    pose = row[POSE[0]:POSE[1]]; wide = row[WIDE_SL[0]:WIDE_SL[1]]; rt = row[RT[0]:RT[1]]
     return dict(trans=pose[:3], rot=pose[3:6], trans_std=safe_exp(pose[6:9]), rot_std=safe_exp(pose[9:12]), wide=wide[:3], wide_std=safe_exp(wide[3:6]),
                 rt=rt[:3], rt_std=safe_exp(rt[6:9]))
 
@@ -291,7 +309,7 @@ def replay(init_rpy, n_loops=1, closed=True, consts=None, frames_fn=None, publis
         i = k % NF
         fr = frames_fn(k, i, rpy_used) if frames_fn else warp_pair(i, rpy_used)
         row = run.step(fr); rows.append(row)
-        p = split_pose(row); pose.append(row[87:117])
+        p = split_pose(row); pose.append(row[P0:P1])
         cal.handle_v_ego(V_EGO[i])
         used = rpy_used.copy()
         if closed:
@@ -306,7 +324,7 @@ def replay(init_rpy, n_loops=1, closed=True, consts=None, frames_fn=None, publis
     out = {k: np.array(v) for k, v in rec.items()}
     out["pose30"] = np.array(pose, np.float32)
     outputs = np.array(rows, np.float32)
-    q = rc.driving_quantities(outputs, np.tile(V_EGO, n_loops))
+    q = rc.driving_quantities(outputs, np.tile(V_EGO, n_loops), layout=LAYOUT)
     for k, v in q.items(): out["q_" + k] = np.asarray(v)
     if keep_outputs: out["outputs"] = outputs
     return out
