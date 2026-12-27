@@ -15,6 +15,7 @@ on:
       - 'experiments/kernel_fusion/**'
       - 'experiments/calibration/**'
       - 'experiments/coyote/**'
+      - 'experiments/ane_training_iphone/**'
       - 'experiments/openpilot_1_0/**'
       - '.github/workflows/aneforge.yml'
       - '.github/workflows/tinygrad-metal.yml'

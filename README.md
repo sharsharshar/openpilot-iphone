@@ -167,6 +167,8 @@ expect it (2576 outputs, old slice layout, queues 100 / 96): `kernel_fusion`, `t
   On the 1.0 model it recovers to about the same accuracy (0.04 to 0.26 degrees), and the night clip now gets
   to 0.24 degrees from a 2 degree negative yaw start and 0.63 from 5 (old model 0.63 and 3.5). The port was run step by
   step next to the v1.0 `calibrationd.py` and is identical.
+- `experiments/ane_training_iphone/`: notes from reading ANE-Training-iPhone, a third-party project that drives the
+  Neural Engine of an iPhone 15 Pro through the same private classes as this repo's probe. Source read only, nothing run.
 - `experiments/openpilot_1_0/`: what openpilot 1.0 (2026-12-15) changed relative to this port, written before the port was
   migrated (its "out of date" list describes the v0.11.2 state; the migration is described under "The model" above).
 - `experiments/coyote/`: notes on the coyote / mil_spec projects, which drive the Neural Engine on Macs through
