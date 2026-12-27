@@ -18,3 +18,10 @@ xcuserdata/
 .DS_Store
 core/tests/build/
 aneforge-cache/
+
+# ESP32 firmware and simulator build products
+firmware/**/build/
+firmware/esp32/sdkconfig
+firmware/esp32/managed_components/
+firmware/esp32/secrets.*
+link/tests/build/
