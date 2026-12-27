@@ -36,11 +36,51 @@ struct ContentView: View {
                     pipeline.reload(choice: newValue)
                 }
 
+                HStack {
+                    Text("Backend")
+                    Picker("Backend", selection: $pipeline.backendChoice) {
+                        ForEach(BackendChoice.allCases) { b in
+                            Text(b.rawValue).tag(b)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    if pipeline.backendChoice == .ane {
+                        Picker("Program", selection: $pipeline.aneProgram) {
+                            ForEach(ANEPrograms.names, id: \.self) { n in
+                                Text(n).tag(n)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+                }
+                .disabled(pipeline.ladderRunning)
+                .onChange(of: pipeline.backendChoice) { _, _ in pipeline.reloadBackend() }
+                .onChange(of: pipeline.aneProgram) { _, _ in
+                    if pipeline.backendChoice == .ane { pipeline.reloadBackend() }
+                }
+
+                Button("Run ANE ladder") {
+                    pipeline.runLadder()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(pipeline.ladderRunning || pipeline.selfTestRunning || pipeline.aneProbeRunning)
+
+                if !pipeline.ladderText.isEmpty {
+                    if !pipeline.ladderRunning {
+                        ShareLink("Share the ladder report",
+                                  item: URL.documentsDirectory.appendingPathComponent("ane_ladder.txt"))
+                    }
+                    // The summary table is at the top; the whole report is long.
+                    Text(String(pipeline.ladderText.prefix(4000)))
+                        .font(.system(size: 10, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+
                 Button("Run self-test") {
                     pipeline.runSelfTest()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(pipeline.selfTestRunning)
+                .disabled(pipeline.selfTestRunning || pipeline.ladderRunning)
 
                 if !pipeline.selfTestText.isEmpty {
                     Text(pipeline.selfTestText)
@@ -52,19 +92,67 @@ struct ContentView: View {
                     pipeline.runANEProbe()
                 }
                 .buttonStyle(.bordered)
-                .disabled(pipeline.aneProbeRunning)
+                .disabled(pipeline.aneProbeRunning || pipeline.ladderRunning)
 
                 if !pipeline.aneProbeText.isEmpty {
                     Text(pipeline.aneProbeText)
                         .font(.system(size: 10, design: .monospaced))
                         .textSelection(.enabled)
                 }
+
+                Divider()
+                CarLinkSection()
             }
             .padding(16)
         }
         .onAppear {
             pipeline.launch()
         }
+    }
+}
+
+/// State of the link to the car bridge (CarLink). Connecting only: the live pipeline sends nothing over it yet, so
+/// no heartbeats go out and the bridge stays without controls.
+struct CarLinkSection: View {
+    @StateObject private var link = CarLink()
+    @AppStorage("carLinkHost") private var host = ""
+    @State private var message = ""
+
+    var body: some View {
+        let s = link.status
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Car link: \(s.state.rawValue)")
+            TextField("bridge address, e.g. 192.168.1.20", text: $host)
+                .textFieldStyle(.roundedBorder)
+                .keyboardType(.numbersAndPunctuation)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            HStack {
+                Button("Connect") {
+                    if let key = CarLinkKey.load() {
+                        message = ""
+                        link.start(CarLinkConfig(host: host), key: key)
+                    } else {
+                        message = "no key: put \(CarLinkKey.fileName) in this app's Documents folder"
+                    }
+                }
+                .disabled(host.isEmpty)
+                Button("Disconnect") { link.stop() }
+                    .disabled(s.state == .stopped)
+            }
+            .buttonStyle(.bordered)
+            if !message.isEmpty { Text(message) }
+            if let e = s.socketError { Text(e).foregroundStyle(.red) }
+            if s.state == .connected {
+                Text("bridge \(s.bridgeLocked ? "locked (no car modes)" : "NOT locked"), \(s.canBusCount) CAN bus(es)")
+                Text(String(format: "round trip median %.1f ms, p99 %.1f ms, max %.1f ms", s.rttMedianMs, s.rttP99Ms, s.rttMaxMs))
+                Text("heartbeat: \(s.heartbeatActive ? "sending" : "off")")
+            }
+            if let h = link.health {
+                Text("controls \(h.controls_allowed ? "ALLOWED" : "not allowed"), safety mode \(h.mode), e-stop \(h.estop ? "pressed" : "released")")
+            }
+        }
+        .font(.system(.footnote, design: .monospaced))
     }
 }
 

@@ -1,0 +1,1525 @@
+{
+ "version": 1,
+ "base_weights_bytes": 68614272,
+ "golden_step": 12,
+ "golden_desire": 3,
+ "programs": [
+  {
+   "name": "dropin_io16",
+   "variant": "ALL_DROPIN_noB",
+   "mil": "dropin_io16.mil",
+   "recipe": "dropin_io16.recipe",
+   "weight_bytes": 68611840,
+   "weight_bytes_from_extra": 1181402,
+   "ops": 451,
+   "cuts": [
+    {
+     "end": 8,
+     "label": "first convolution",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 0,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 352,
+       "count": 264
+      },
+      {
+       "name": "input_3_cast_fp16",
+       "elements": 524288,
+       "stride": 1025,
+       "offset": 616,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 25,
+     "label": "before downsampling conv 3",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 1128,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 1480,
+       "count": 264
+      },
+      {
+       "name": "input_33_cast_fp16",
+       "elements": 131072,
+       "stride": 257,
+       "offset": 1744,
+       "count": 511
+      }
+     ]
+    },
+    {
+     "end": 40,
+     "label": "before downsampling conv 4",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 2255,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 2607,
+       "count": 264
+      },
+      {
+       "name": "input_59_cast_fp16",
+       "elements": 65536,
+       "stride": 129,
+       "offset": 2871,
+       "count": 509
+      }
+     ]
+    },
+    {
+     "end": 79,
+     "label": "before downsampling conv 5",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 3380,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 3732,
+       "count": 264
+      },
+      {
+       "name": "input_125_cast_fp16",
+       "elements": 32768,
+       "stride": 65,
+       "offset": 3996,
+       "count": 505
+      }
+     ]
+    },
+    {
+     "end": 104,
+     "label": "end of image encoder",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 4501,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 4853,
+       "count": 264
+      },
+      {
+       "name": "input_tensor_3_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 5117,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 246,
+     "label": "first attention block",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 5629,
+       "count": 352
+      },
+      {
+       "name": "input_195_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 5981,
+       "count": 512
+      },
+      {
+       "name": "var_1482_cast_fp16",
+       "elements": 2,
+       "stride": 1,
+       "offset": 6493,
+       "count": 2
+      },
+      {
+       "name": "var_1585_cast_fp16",
+       "elements": 528,
+       "stride": 1,
+       "offset": 6495,
+       "count": 512
+      },
+      {
+       "name": "var_1596_cast_fp16",
+       "elements": 8,
+       "stride": 1,
+       "offset": 7007,
+       "count": 8
+      },
+      {
+       "name": "var_1607_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 7015,
+       "count": 264
+      },
+      {
+       "name": "var_1618_cast_fp16",
+       "elements": 55,
+       "stride": 1,
+       "offset": 7279,
+       "count": 55
+      },
+      {
+       "name": "var_1629_cast_fp16",
+       "elements": 32,
+       "stride": 1,
+       "offset": 7334,
+       "count": 32
+      },
+      {
+       "name": "var_1640_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 7366,
+       "count": 12
+      },
+      {
+       "name": "var_1651_cast_fp16",
+       "elements": 6,
+       "stride": 1,
+       "offset": 7378,
+       "count": 6
+      },
+      {
+       "name": "var_1709_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 7384,
+       "count": 12
+      },
+      {
+       "name": "next_state_feat_q",
+       "elements": 65536,
+       "stride": 129,
+       "offset": 7396,
+       "count": 509
+      },
+      {
+       "name": "x_61_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 7905,
+       "count": 512
+      },
+      {
+       "name": "x_105_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 8417,
+       "count": 512
+      },
+      {
+       "name": "x_99_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 8929,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 287,
+     "label": "half of the temporal part",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 9441,
+       "count": 352
+      },
+      {
+       "name": "input_195_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 9793,
+       "count": 512
+      },
+      {
+       "name": "var_1482_cast_fp16",
+       "elements": 2,
+       "stride": 1,
+       "offset": 10305,
+       "count": 2
+      },
+      {
+       "name": "var_1585_cast_fp16",
+       "elements": 528,
+       "stride": 1,
+       "offset": 10307,
+       "count": 512
+      },
+      {
+       "name": "var_1596_cast_fp16",
+       "elements": 8,
+       "stride": 1,
+       "offset": 10819,
+       "count": 8
+      },
+      {
+       "name": "var_1607_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 10827,
+       "count": 264
+      },
+      {
+       "name": "var_1618_cast_fp16",
+       "elements": 55,
+       "stride": 1,
+       "offset": 11091,
+       "count": 55
+      },
+      {
+       "name": "var_1629_cast_fp16",
+       "elements": 32,
+       "stride": 1,
+       "offset": 11146,
+       "count": 32
+      },
+      {
+       "name": "var_1640_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 11178,
+       "count": 12
+      },
+      {
+       "name": "var_1651_cast_fp16",
+       "elements": 6,
+       "stride": 1,
+       "offset": 11190,
+       "count": 6
+      },
+      {
+       "name": "var_1709_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 11196,
+       "count": 12
+      },
+      {
+       "name": "next_state_feat_q",
+       "elements": 65536,
+       "stride": 129,
+       "offset": 11208,
+       "count": 509
+      },
+      {
+       "name": "x_99_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 11717,
+       "count": 512
+      },
+      {
+       "name": "input_267_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 12229,
+       "count": 512
+      },
+      {
+       "name": "first_351_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 12741,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 391,
+     "label": "four fifths of the temporal part",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 13253,
+       "count": 352
+      },
+      {
+       "name": "input_195_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 13605,
+       "count": 512
+      },
+      {
+       "name": "var_1482_cast_fp16",
+       "elements": 2,
+       "stride": 1,
+       "offset": 14117,
+       "count": 2
+      },
+      {
+       "name": "var_1585_cast_fp16",
+       "elements": 528,
+       "stride": 1,
+       "offset": 14119,
+       "count": 512
+      },
+      {
+       "name": "var_1596_cast_fp16",
+       "elements": 8,
+       "stride": 1,
+       "offset": 14631,
+       "count": 8
+      },
+      {
+       "name": "var_1607_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 14639,
+       "count": 264
+      },
+      {
+       "name": "var_1618_cast_fp16",
+       "elements": 55,
+       "stride": 1,
+       "offset": 14903,
+       "count": 55
+      },
+      {
+       "name": "var_1629_cast_fp16",
+       "elements": 32,
+       "stride": 1,
+       "offset": 14958,
+       "count": 32
+      },
+      {
+       "name": "var_1640_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 14990,
+       "count": 12
+      },
+      {
+       "name": "var_1651_cast_fp16",
+       "elements": 6,
+       "stride": 1,
+       "offset": 15002,
+       "count": 6
+      },
+      {
+       "name": "var_1709_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 15008,
+       "count": 12
+      },
+      {
+       "name": "next_state_feat_q",
+       "elements": 65536,
+       "stride": 129,
+       "offset": 15020,
+       "count": 509
+      },
+      {
+       "name": "first_351_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 15529,
+       "count": 512
+      },
+      {
+       "name": "x_209_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 16041,
+       "count": 512
+      },
+      {
+       "name": "x_239_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 16553,
+       "count": 512
+      },
+      {
+       "name": "first_283_cast_fp16",
+       "elements": 72,
+       "stride": 1,
+       "offset": 17065,
+       "count": 72
+      }
+     ]
+    },
+    {
+     "end": 451,
+     "label": "whole program",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 17137,
+       "count": 352
+      },
+      {
+       "name": "next_state_feat_q",
+       "elements": 65536,
+       "stride": 129,
+       "offset": 17489,
+       "count": 509
+      },
+      {
+       "name": "outputs",
+       "elements": 2580,
+       "stride": 5,
+       "offset": 17998,
+       "count": 512
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "A_io16",
+   "variant": "A",
+   "mil": "A_io16.mil",
+   "recipe": "A_io16.recipe",
+   "weight_bytes": 68615680,
+   "weight_bytes_from_extra": 810,
+   "ops": 386,
+   "cuts": [
+    {
+     "end": 11,
+     "label": "first convolution",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 18510,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 18862,
+       "count": 264
+      },
+      {
+       "name": "input_tensor_7_cast_fp16",
+       "elements": 16384,
+       "stride": 33,
+       "offset": 19126,
+       "count": 497
+      },
+      {
+       "name": "input_3_cast_fp16",
+       "elements": 524288,
+       "stride": 1025,
+       "offset": 19623,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 28,
+     "label": "before downsampling conv 3",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 20135,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 20487,
+       "count": 264
+      },
+      {
+       "name": "input_tensor_7_cast_fp16",
+       "elements": 16384,
+       "stride": 33,
+       "offset": 20751,
+       "count": 497
+      },
+      {
+       "name": "input_33_cast_fp16",
+       "elements": 131072,
+       "stride": 257,
+       "offset": 21248,
+       "count": 511
+      }
+     ]
+    },
+    {
+     "end": 43,
+     "label": "before downsampling conv 4",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 21759,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 22111,
+       "count": 264
+      },
+      {
+       "name": "input_tensor_7_cast_fp16",
+       "elements": 16384,
+       "stride": 33,
+       "offset": 22375,
+       "count": 497
+      },
+      {
+       "name": "input_59_cast_fp16",
+       "elements": 65536,
+       "stride": 129,
+       "offset": 22872,
+       "count": 509
+      }
+     ]
+    },
+    {
+     "end": 82,
+     "label": "before downsampling conv 5",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 23381,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 23733,
+       "count": 264
+      },
+      {
+       "name": "input_tensor_7_cast_fp16",
+       "elements": 16384,
+       "stride": 33,
+       "offset": 23997,
+       "count": 497
+      },
+      {
+       "name": "input_125_cast_fp16",
+       "elements": 32768,
+       "stride": 65,
+       "offset": 24494,
+       "count": 505
+      }
+     ]
+    },
+    {
+     "end": 111,
+     "label": "end of image encoder",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 24999,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 25351,
+       "count": 264
+      },
+      {
+       "name": "input_tensor_11_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 25615,
+       "count": 512
+      },
+      {
+       "name": "input_tensor_17_cast_fp16",
+       "elements": 16896,
+       "stride": 33,
+       "offset": 26127,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 251,
+     "label": "first attention block",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 26639,
+       "count": 352
+      },
+      {
+       "name": "linear_4_cast_fp16",
+       "elements": 528,
+       "stride": 1,
+       "offset": 26991,
+       "count": 512
+      },
+      {
+       "name": "linear_5_cast_fp16",
+       "elements": 8,
+       "stride": 1,
+       "offset": 27503,
+       "count": 8
+      },
+      {
+       "name": "linear_6_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 27511,
+       "count": 264
+      },
+      {
+       "name": "linear_7_cast_fp16",
+       "elements": 55,
+       "stride": 1,
+       "offset": 27775,
+       "count": 55
+      },
+      {
+       "name": "linear_8_cast_fp16",
+       "elements": 32,
+       "stride": 1,
+       "offset": 27830,
+       "count": 32
+      },
+      {
+       "name": "linear_9_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 27862,
+       "count": 12
+      },
+      {
+       "name": "linear_10_cast_fp16",
+       "elements": 6,
+       "stride": 1,
+       "offset": 27874,
+       "count": 6
+      },
+      {
+       "name": "var_1353_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 27880,
+       "count": 12
+      },
+      {
+       "name": "input_215_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 27892,
+       "count": 512
+      },
+      {
+       "name": "var_1519_cast_fp16",
+       "elements": 65024,
+       "stride": 127,
+       "offset": 28404,
+       "count": 512
+      },
+      {
+       "name": "linear_22_cast_fp16",
+       "elements": 2,
+       "stride": 1,
+       "offset": 28916,
+       "count": 2
+      },
+      {
+       "name": "input_237_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 28918,
+       "count": 512
+      },
+      {
+       "name": "y_45_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 29430,
+       "count": 512
+      },
+      {
+       "name": "input_255_cast_fp16",
+       "elements": 648,
+       "stride": 1,
+       "offset": 29942,
+       "count": 512
+      },
+      {
+       "name": "input_249_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 30454,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 336,
+     "label": "four fifths of the temporal part",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 30966,
+       "count": 352
+      },
+      {
+       "name": "linear_4_cast_fp16",
+       "elements": 528,
+       "stride": 1,
+       "offset": 31318,
+       "count": 512
+      },
+      {
+       "name": "linear_5_cast_fp16",
+       "elements": 8,
+       "stride": 1,
+       "offset": 31830,
+       "count": 8
+      },
+      {
+       "name": "linear_6_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 31838,
+       "count": 264
+      },
+      {
+       "name": "linear_7_cast_fp16",
+       "elements": 55,
+       "stride": 1,
+       "offset": 32102,
+       "count": 55
+      },
+      {
+       "name": "linear_8_cast_fp16",
+       "elements": 32,
+       "stride": 1,
+       "offset": 32157,
+       "count": 32
+      },
+      {
+       "name": "linear_9_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 32189,
+       "count": 12
+      },
+      {
+       "name": "linear_10_cast_fp16",
+       "elements": 6,
+       "stride": 1,
+       "offset": 32201,
+       "count": 6
+      },
+      {
+       "name": "var_1353_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 32207,
+       "count": 12
+      },
+      {
+       "name": "input_215_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 32219,
+       "count": 512
+      },
+      {
+       "name": "var_1519_cast_fp16",
+       "elements": 65024,
+       "stride": 127,
+       "offset": 32731,
+       "count": 512
+      },
+      {
+       "name": "linear_22_cast_fp16",
+       "elements": 2,
+       "stride": 1,
+       "offset": 33243,
+       "count": 2
+      },
+      {
+       "name": "first_141_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 33245,
+       "count": 512
+      },
+      {
+       "name": "input_291_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 33757,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 386,
+     "label": "whole program",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 34269,
+       "count": 352
+      },
+      {
+       "name": "outputs",
+       "elements": 2580,
+       "stride": 5,
+       "offset": 34621,
+       "count": 512
+      },
+      {
+       "name": "next_state_feat_q",
+       "elements": 65536,
+       "stride": 129,
+       "offset": 35133,
+       "count": 509
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "base_io16",
+   "variant": "base",
+   "mil": "base_io16.mil",
+   "recipe": "base_io16.recipe",
+   "weight_bytes": 68613696,
+   "weight_bytes_from_extra": 0,
+   "ops": 385,
+   "cuts": [
+    {
+     "end": 11,
+     "label": "first convolution",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 35642,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 35994,
+       "count": 264
+      },
+      {
+       "name": "input_tensor_7_cast_fp16",
+       "elements": 16384,
+       "stride": 33,
+       "offset": 36258,
+       "count": 497
+      },
+      {
+       "name": "input_3_cast_fp16",
+       "elements": 524288,
+       "stride": 1025,
+       "offset": 36755,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 28,
+     "label": "before downsampling conv 3",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 37267,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 37619,
+       "count": 264
+      },
+      {
+       "name": "input_tensor_7_cast_fp16",
+       "elements": 16384,
+       "stride": 33,
+       "offset": 37883,
+       "count": 497
+      },
+      {
+       "name": "input_33_cast_fp16",
+       "elements": 131072,
+       "stride": 257,
+       "offset": 38380,
+       "count": 511
+      }
+     ]
+    },
+    {
+     "end": 43,
+     "label": "before downsampling conv 4",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 38891,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 39243,
+       "count": 264
+      },
+      {
+       "name": "input_tensor_7_cast_fp16",
+       "elements": 16384,
+       "stride": 33,
+       "offset": 39507,
+       "count": 497
+      },
+      {
+       "name": "input_59_cast_fp16",
+       "elements": 65536,
+       "stride": 129,
+       "offset": 40004,
+       "count": 509
+      }
+     ]
+    },
+    {
+     "end": 82,
+     "label": "before downsampling conv 5",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 40513,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 40865,
+       "count": 264
+      },
+      {
+       "name": "input_tensor_7_cast_fp16",
+       "elements": 16384,
+       "stride": 33,
+       "offset": 41129,
+       "count": 497
+      },
+      {
+       "name": "input_125_cast_fp16",
+       "elements": 32768,
+       "stride": 65,
+       "offset": 41626,
+       "count": 505
+      }
+     ]
+    },
+    {
+     "end": 111,
+     "label": "end of image encoder",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 42131,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_1_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 42483,
+       "count": 264
+      },
+      {
+       "name": "input_tensor_11_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 42747,
+       "count": 512
+      },
+      {
+       "name": "input_tensor_17_cast_fp16",
+       "elements": 16896,
+       "stride": 33,
+       "offset": 43259,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 207,
+     "label": "first attention block",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 43771,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_11_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 44123,
+       "count": 512
+      },
+      {
+       "name": "linear_4_cast_fp16",
+       "elements": 528,
+       "stride": 1,
+       "offset": 44635,
+       "count": 512
+      },
+      {
+       "name": "linear_5_cast_fp16",
+       "elements": 8,
+       "stride": 1,
+       "offset": 45147,
+       "count": 8
+      },
+      {
+       "name": "linear_6_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 45155,
+       "count": 264
+      },
+      {
+       "name": "linear_7_cast_fp16",
+       "elements": 55,
+       "stride": 1,
+       "offset": 45419,
+       "count": 55
+      },
+      {
+       "name": "linear_8_cast_fp16",
+       "elements": 32,
+       "stride": 1,
+       "offset": 45474,
+       "count": 32
+      },
+      {
+       "name": "linear_9_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 45506,
+       "count": 12
+      },
+      {
+       "name": "linear_10_cast_fp16",
+       "elements": 6,
+       "stride": 1,
+       "offset": 45518,
+       "count": 6
+      },
+      {
+       "name": "var_1362_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 45524,
+       "count": 12
+      },
+      {
+       "name": "input_201_cast_fp16",
+       "elements": 2,
+       "stride": 1,
+       "offset": 45536,
+       "count": 2
+      },
+      {
+       "name": "input_207_cast_fp16",
+       "elements": 2,
+       "stride": 1,
+       "offset": 45538,
+       "count": 2
+      },
+      {
+       "name": "input_191_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 45540,
+       "count": 512
+      },
+      {
+       "name": "x_25_cast_fp16",
+       "elements": 1800,
+       "stride": 3,
+       "offset": 46052,
+       "count": 512
+      },
+      {
+       "name": "input_225_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 46564,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 255,
+     "label": "half of the temporal part",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 47076,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_11_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 47428,
+       "count": 512
+      },
+      {
+       "name": "linear_4_cast_fp16",
+       "elements": 528,
+       "stride": 1,
+       "offset": 47940,
+       "count": 512
+      },
+      {
+       "name": "linear_5_cast_fp16",
+       "elements": 8,
+       "stride": 1,
+       "offset": 48452,
+       "count": 8
+      },
+      {
+       "name": "linear_6_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 48460,
+       "count": 264
+      },
+      {
+       "name": "linear_7_cast_fp16",
+       "elements": 55,
+       "stride": 1,
+       "offset": 48724,
+       "count": 55
+      },
+      {
+       "name": "linear_8_cast_fp16",
+       "elements": 32,
+       "stride": 1,
+       "offset": 48779,
+       "count": 32
+      },
+      {
+       "name": "linear_9_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 48811,
+       "count": 12
+      },
+      {
+       "name": "linear_10_cast_fp16",
+       "elements": 6,
+       "stride": 1,
+       "offset": 48823,
+       "count": 6
+      },
+      {
+       "name": "var_1362_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 48829,
+       "count": 12
+      },
+      {
+       "name": "input_201_cast_fp16",
+       "elements": 2,
+       "stride": 1,
+       "offset": 48841,
+       "count": 2
+      },
+      {
+       "name": "input_207_cast_fp16",
+       "elements": 2,
+       "stride": 1,
+       "offset": 48843,
+       "count": 2
+      },
+      {
+       "name": "input_191_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 48845,
+       "count": 512
+      },
+      {
+       "name": "x_25_cast_fp16",
+       "elements": 1800,
+       "stride": 3,
+       "offset": 49357,
+       "count": 512
+      },
+      {
+       "name": "input_249_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 49869,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 339,
+     "label": "four fifths of the temporal part",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 50381,
+       "count": 352
+      },
+      {
+       "name": "input_tensor_11_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 50733,
+       "count": 512
+      },
+      {
+       "name": "linear_4_cast_fp16",
+       "elements": 528,
+       "stride": 1,
+       "offset": 51245,
+       "count": 512
+      },
+      {
+       "name": "linear_5_cast_fp16",
+       "elements": 8,
+       "stride": 1,
+       "offset": 51757,
+       "count": 8
+      },
+      {
+       "name": "linear_6_cast_fp16",
+       "elements": 264,
+       "stride": 1,
+       "offset": 51765,
+       "count": 264
+      },
+      {
+       "name": "linear_7_cast_fp16",
+       "elements": 55,
+       "stride": 1,
+       "offset": 52029,
+       "count": 55
+      },
+      {
+       "name": "linear_8_cast_fp16",
+       "elements": 32,
+       "stride": 1,
+       "offset": 52084,
+       "count": 32
+      },
+      {
+       "name": "linear_9_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 52116,
+       "count": 12
+      },
+      {
+       "name": "linear_10_cast_fp16",
+       "elements": 6,
+       "stride": 1,
+       "offset": 52128,
+       "count": 6
+      },
+      {
+       "name": "var_1362_cast_fp16",
+       "elements": 12,
+       "stride": 1,
+       "offset": 52134,
+       "count": 12
+      },
+      {
+       "name": "linear_26_cast_fp16",
+       "elements": 3,
+       "stride": 1,
+       "offset": 52146,
+       "count": 3
+      },
+      {
+       "name": "linear_32_cast_fp16",
+       "elements": 8,
+       "stride": 1,
+       "offset": 52149,
+       "count": 8
+      },
+      {
+       "name": "var_2121_cast_fp16",
+       "elements": 990,
+       "stride": 1,
+       "offset": 52157,
+       "count": 512
+      },
+      {
+       "name": "var_2122_cast_fp16",
+       "elements": 144,
+       "stride": 1,
+       "offset": 52669,
+       "count": 144
+      },
+      {
+       "name": "x_153_cast_fp16",
+       "elements": 4,
+       "stride": 1,
+       "offset": 52813,
+       "count": 4
+      },
+      {
+       "name": "second_147_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 52817,
+       "count": 512
+      },
+      {
+       "name": "second_149_cast_fp16",
+       "elements": 512,
+       "stride": 1,
+       "offset": 53329,
+       "count": 512
+      },
+      {
+       "name": "first_117_cast_fp16",
+       "elements": 4608,
+       "stride": 9,
+       "offset": 53841,
+       "count": 512
+      }
+     ]
+    },
+    {
+     "end": 385,
+     "label": "whole program",
+     "values": [
+      {
+       "name": "next_state_desire_q",
+       "elements": 1056,
+       "stride": 3,
+       "offset": 54353,
+       "count": 352
+      },
+      {
+       "name": "outputs",
+       "elements": 2580,
+       "stride": 5,
+       "offset": 54705,
+       "count": 512
+      },
+      {
+       "name": "next_state_feat_q",
+       "elements": 65536,
+       "stride": 129,
+       "offset": 55217,
+       "count": 509
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "golden_inputs": [
+  {
+   "name": "state_desire_q",
+   "offset": 0,
+   "count": 1056
+  },
+  {
+   "name": "state_feat_q",
+   "offset": 1056,
+   "count": 65536
+  }
+ ]
+}

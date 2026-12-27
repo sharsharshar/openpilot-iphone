@@ -41,6 +41,51 @@ jobs:
         run: |
           cc -std=c99 -O2 -Wall -Wextra -Werror -c core/opcore.c -o /tmp/opcore_gcc.o
           clang -std=c99 -O2 -Wall -Wextra -Werror -c core/opcore.c -o /tmp/opcore_clang.o
+      # The portable part of the direct Neural Engine runner, under ASan and UBSan (the Python cross-check needs
+      # numpy and torch and is skipped here).
+      - name: Test the portable part of the ANE runner
+        run: sh experiments/ane_direct/tests/run_tests.sh
+
+  # The direct Neural Engine runner (experiments/ane_direct). There is no Neural Engine here: fake private classes
+  # stand in for Apple's, and the app is compiled for a real device without signing.
+  ane-runner:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Request flow against fake private classes
+        run: sh experiments/ane_direct/tests/run_fake_tests.sh
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build the app for iphoneos (device SDK, not signed)
+        run: |
+          (cd ios && xcodegen generate)
+          mkdir -p artifacts
+          xcodebuild \
+            -project ios/OpenpilotPhone.xcodeproj \
+            -scheme OpenpilotPhone \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee artifacts/xcodebuild_iphoneos.log
+      # The app carries the package's weight.bin next to the compiled model on purpose (the programs' weights are built
+      # from it). This records whether Core ML's compiler keeps the file unchanged, in which case one copy would do.
+      - name: Compare the two weight files in the app
+        continue-on-error: true
+        run: |
+          APP=$(find build/Build/Products -maxdepth 2 -name 'OpenpilotPhone.app' | head -n 1)
+          ls -la "$APP" "$APP/ANEPrograms" | tee artifacts/app_contents.txt
+          if cmp "$APP/weight.bin" "$APP/driving_supercombo.mlmodelc/weights/weight.bin"; then
+            echo "compiled weight.bin is identical to the package's" | tee -a artifacts/app_contents.txt
+          else
+            echo "compiled weight.bin differs from the package's" | tee -a artifacts/app_contents.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ane-runner
+          path: artifacts/
 
   coreml-verify:
     runs-on: macos-15
@@ -205,6 +250,29 @@ jobs:
           echo "----- console_aneprobe.log -----"
           cat artifacts/console_aneprobe.log
           exit 0
+
+      # Experiment, never gates the job: the unattended ladder in its short form. There is no Neural Engine, so the
+      # direct-route rungs record errors; what this checks is that the ladder runs to its end and saves its report.
+      - name: Launch with -aneladder
+        continue-on-error: true
+        run: |
+          set +e
+          : > artifacts/console_aneladder.log
+          xcrun simctl launch --console "$UDID" "$BUNDLE_ID" -aneladder -fresh -quick -exitwhendone > artifacts/console_aneladder.log 2>&1 &
+          LADDER_PID=$!
+          for i in $(seq 1 180); do
+            if grep -q "ANELADDER DONE" artifacts/console_aneladder.log; then break; fi
+            if ! kill -0 "$LADDER_PID" 2>/dev/null; then break; fi
+            sleep 5
+          done
+          sleep 3
+          CONTAINER=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data || true)
+          cp "$CONTAINER/Documents/ane_ladder.txt" "$CONTAINER/Documents/ane_ladder.json" artifacts/ || echo "no ladder report"
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+          kill "$LADDER_PID" 2>/dev/null || true
+          echo "----- ane_ladder.txt -----"
+          head -n 60 artifacts/ane_ladder.txt
+          grep -q "ANELADDER DONE" artifacts/console_aneladder.log
 
       - uses: actions/upload-artifact@v4
         if: always()

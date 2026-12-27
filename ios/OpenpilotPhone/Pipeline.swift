@@ -2,6 +2,7 @@ import Foundation
 import CoreML
 import CoreVideo
 import Combine
+import UIKit
 
 struct Pt {
     var x: Float   // metres forward
@@ -35,6 +36,14 @@ enum CRead {
     }
 }
 
+/// Which runs the model. Core ML stays the default.
+enum BackendChoice: String, CaseIterable, Identifiable {
+    case coreML = "Core ML"
+    case ane = "ANE direct"
+
+    var id: String { rawValue }
+}
+
 /// Camera frames -> model inputs -> model -> parsed result. Published properties are only
 /// written on the main queue; all heavy work happens on `processQueue`.
 final class Pipeline: ObservableObject {
@@ -51,6 +60,10 @@ final class Pipeline: ObservableObject {
     @Published var selfTestRunning: Bool = false
     @Published var aneProbeText: String = ""
     @Published var aneProbeRunning: Bool = false
+    @Published var backendChoice: BackendChoice = .coreML
+    @Published var aneProgram: String = ANEPrograms.defaultName
+    @Published var ladderText: String = ""
+    @Published var ladderRunning: Bool = false
 
     private let processQueue = DispatchQueue(label: "pipeline.process", qos: .userInitiated)
     private let lock = NSLock()
@@ -59,7 +72,7 @@ final class Pipeline: ObservableObject {
     private var droppedCount = 0
 
     // Touched only on processQueue:
-    private var runner: ModelRunner?
+    private var runner: DrivingBackend?
     private var prev = op_result_t()
     private var havePrev = false
     private var liveCount = 0
@@ -67,6 +80,7 @@ final class Pipeline: ObservableObject {
     private var fpsEMA: Double = 0
 
     // Touched on the main queue:
+    private var requestedModel = ""
     private var source: FrameSource?
     private var cameraRef: CameraSource?
     private var launched = false
@@ -78,6 +92,18 @@ final class Pipeline: ObservableObject {
         if launched { return }
         launched = true
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "-backend"), i + 1 < args.count, args[i + 1] == "ane" {
+            backendChoice = .ane
+        }
+        if let i = args.firstIndex(of: "-program"), i + 1 < args.count {
+            aneProgram = args[i + 1]
+        }
+        if args.contains("-aneladder") {
+            // The ladder only: no camera, no live pipeline.
+            runLadder(fresh: args.contains("-fresh"), quick: args.contains("-quick"),
+                      exitWhenDone: args.contains("-exitwhendone"))
+            return
+        }
         if args.contains("-aneprobe") {
             // ANE probe only: no camera, no model pipeline.
             runANEProbe()
@@ -94,7 +120,7 @@ final class Pipeline: ObservableObject {
                 default: units = .cpuOnly
                 }
             }
-            runSelfTest(units: units, restart: false)
+            runSelfTest(units: units, restart: false, exitWhenDone: args.contains("-exitwhendone"))
         } else {
             start()
         }
@@ -135,17 +161,35 @@ final class Pipeline: ObservableObject {
         loadModel(choice: choice) { _ in }
     }
 
+    /// Reload after the backend or the ANE program changed. Nothing to do when that model is the one already asked
+    /// for (the launch flags set the pickers), and not while the self-test or the ladder has the Neural Engine.
+    func reloadBackend() {
+        if selfTestRunning || ladderRunning || requestedModel == modelKey { return }
+        loadModel(choice: computeChoice) { _ in }
+    }
+
+    private var modelKey: String {
+        return backendChoice == .ane ? "ane \(aneProgram)" : "coreml"
+    }
+
     private func loadModel(choice: ComputeChoice, completion: @escaping (Bool) -> Void) {
         lock.lock()
         loading = true
         lock.unlock()
-        statusText = "loading model (\(choice.rawValue))..."
+        let backend = backendChoice
+        let program = aneProgram
+        requestedModel = modelKey
+        let label = backend == .ane ? "ANE direct, \(program)" : choice.rawValue
+        statusText = "loading model (\(label))..."
         processQueue.async { [weak self] in
             guard let self = self else { return }
             var ok = false
             var msg = ""
             do {
-                let r = try ModelRunner(computeUnits: choice.units)
+                self.runner = nil   // free the old model first
+                let r: DrivingBackend = backend == .ane
+                    ? try ANEBackend(program: program)
+                    : try ModelRunner(computeUnits: choice.units)
                 self.runner = r
                 self.prev = op_result_t()
                 self.havePrev = false
@@ -169,15 +213,20 @@ final class Pipeline: ObservableObject {
 
     // MARK: self-test
 
-    func runSelfTest(units: MLComputeUnits? = nil, restart: Bool = true) {
-        if selfTestRunning { return }
+    func runSelfTest(units: MLComputeUnits? = nil, restart: Bool = true, exitWhenDone: Bool = false) {
+        if selfTestRunning || ladderRunning { return }
         selfTestRunning = true
         selfTestText = "running..."
         let wasRunning = (source != nil)
         stop()
         let u = units ?? computeChoice.units
+        let program = aneProgram
+        let ane = backendChoice == .ane
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = SelfTest.run(units: u)
+            let result = ane
+                ? SelfTest.run(units: u, backendName: "ane_\(program)", makeBackend: { try ANEBackend(program: program) })
+                : SelfTest.run(units: u)
+            if exitWhenDone { exit(result.passed ? 0 : 1) }   // development runs from a script only
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.selfTestText = result.text
@@ -197,6 +246,35 @@ final class Pipeline: ObservableObject {
                 guard let self = self else { return }
                 self.aneProbeText = text
                 self.aneProbeRunning = false
+            }
+        }
+    }
+
+    // MARK: ANE ladder
+
+    /// The unattended measurement run (ANELadder). It takes many minutes; the screen is kept on meanwhile.
+    func runLadder(fresh: Bool = false, quick: Bool = false, exitWhenDone: Bool = false) {
+        if ladderRunning || selfTestRunning || aneProbeRunning { return }
+        ladderRunning = true
+        ladderText = "running..."
+        stop()
+        UIApplication.shared.isIdleTimerDisabled = true
+        processQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.runner = nil
+            let ladder = ANELadder(fresh: fresh, quick: quick) { [weak self] msg in
+                DispatchQueue.main.async { self?.ladderText = msg }
+            }
+            let text = ladder.run()
+            print(text)
+            print("ANELADDER DONE")
+            fflush(stdout)
+            if exitWhenDone { exit(0) }   // development runs from a script only
+            DispatchQueue.main.async {
+                UIApplication.shared.isIdleTimerDisabled = false
+                self.ladderText = text
+                self.ladderRunning = false
+                self.statusText = "ladder finished; the live view stays stopped"
             }
         }
     }
@@ -237,7 +315,7 @@ final class Pipeline: ObservableObject {
         }
 
         do {
-            let r = try runner.step { history in
+            let r = try runner.step(desireIndex: nil) { history in
                 input.withUnsafeBufferPointer { history.push(floats: $0.baseAddress!) }
             }
             let p0 = Mono.now()

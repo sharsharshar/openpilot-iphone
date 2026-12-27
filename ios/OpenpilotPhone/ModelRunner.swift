@@ -191,8 +191,17 @@ enum MultiArrayUtil {
     }
 }
 
+/// What the live pipeline and the self-test need from a model backend.
+protocol DrivingBackend: AnyObject {
+    /// One model step; see ModelRunner.step for the arguments and the timings returned.
+    func step(desireIndex: Int?, push: (FrameHistory) -> Void) throws
+        -> (outputs: [Float], ms: Double, buildMs: Double, carryMs: Double)
+    /// Back to the all-zero state.
+    func resetState()
+}
+
 /// Owns the Core ML model, the frame history and the two small recurrent state arrays. Not thread safe: use from one queue.
-final class ModelRunner {
+final class ModelRunner: DrivingBackend {
     static let latActionT: Float = 0.2
     static let longActionT: Float = 0.5
 

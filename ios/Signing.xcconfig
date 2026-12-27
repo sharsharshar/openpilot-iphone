@@ -1,0 +1,5 @@
+// Who signs the app and under which identifier. Defaults here; put your own in Local.xcconfig next to this file
+// (git-ignored), or pass them to xcodebuild on the command line (scripts/run_on_phone.sh does).
+PRODUCT_BUNDLE_IDENTIFIER = com.example.openpilotphone
+DEVELOPMENT_TEAM =
+#include? "Local.xcconfig"

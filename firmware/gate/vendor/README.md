@@ -1,0 +1,47 @@
+# Vendored opendbc safety headers
+
+Unmodified copy of the C headers in `opendbc/safety/` from https://github.com/commaai/opendbc
+at commit `38bf7e4dfdb7c31ef66bec2af7ef30f3ddf01331`. MIT licence, comma.ai, see `LICENSE`.
+
+Do not edit these files. `../verify_vendor.sh <opendbc clone>` checks that they equal the pinned commit.
+Without a clone it checks them against the list below.
+
+## sha256
+
+```
+6543c4a66b46affddae1b9ae1e1992687f0b7191e74ba3a7235388b9f42a6d13  LICENSE
+b960e48351099bc3118295fee36273634df46e5f9fc32c721900a3987d2c2951  opendbc/safety/can.h
+6e1065bda6a3c73106edd87ab11254e51d3d498bf96ee0a43ddad25b566a08c0  opendbc/safety/declarations.h
+9c02fa981846a48f09f9668ebef88d0be7ffef9696e7ecac0e95595938fc4bdc  opendbc/safety/helpers.h
+3abf2228153687b7647e26e20f50df549467de53d8f5f8b46b3f44dd794bef3f  opendbc/safety/ignition.h
+afb4dc93a1015f61a797ea5716808bcc902e2c5498f70027e1ee1ca626472c0a  opendbc/safety/lateral.h
+73bd2db346bb97821dda8692a2f52001bf6a2a8db83ba5c6deb976d3a468cf6a  opendbc/safety/longitudinal.h
+b1d559226cf9257b08c2f8eff1caddf6b0a52e7026c99f069053ce6d168cbf50  opendbc/safety/modes/body.h
+7e3186ba3aaa3f29787cf6a3b9eb512c155fea0376d61cf14dac735e557071c2  opendbc/safety/modes/byd.h
+b139013970c14b4fea40bc26cc6ef8dbaef94a0d6c6f8eff7eb78c0e047e27ac  opendbc/safety/modes/chrysler.h
+9df0eed0ea47d54d2d5fd53bea8cb39b1f42ec5bae5db32b2ad8ada187fa4759  opendbc/safety/modes/chrysler_common.h
+06e5d919271221ee1d046741114fe89557a1fa8c866b71410f30b5d292d509ba  opendbc/safety/modes/chrysler_cusw.h
+96c46d408f56ab5f6c26478eec7feaef12bb3dceb30eb44135c6db6b439efb52  opendbc/safety/modes/defaults.h
+822508ddf991d7b3da137473438368983f3fe4658e0eee3063f43ea5c5a55edc  opendbc/safety/modes/elm327.h
+09c6b5fe0be5c51c20c26d599b90f56d4b34c160698b839a649ca414f3f5b01a  opendbc/safety/modes/ford.h
+3549a116310178e4e2d1887dbe527704bdd41b9fd3dd548817f1ea2a514efa29  opendbc/safety/modes/gm.h
+ca4127351d998a0bd67c5555b8c374955706662ca2b0e0ff5fd476e85acf6f5f  opendbc/safety/modes/honda.h
+85527c0284a38ee1ebbf3192b0e97a4861e60162182ed259dae8ecc671a4cddc  opendbc/safety/modes/hyundai.h
+ba902eacf4968253a2b920c7e16b9d5df705dfeb10aa2fb1ff6eb41c30958069  opendbc/safety/modes/hyundai_canfd.h
+41d6917d345daf34e7e83c0bc406d0d9401f373fa6d3977a639f5de51474f5ed  opendbc/safety/modes/hyundai_common.h
+affde6218cadb11f06fc2a95e77ec0bd4fc318298b270f1ad9ebbccecbb58ea3  opendbc/safety/modes/mazda.h
+37d4f8dc84e49f83d3bcbce3dab6f9338420b7d71c23b146214ec08be1642192  opendbc/safety/modes/mg.h
+743c59cc63f8e26149f19b12a2352aedfcc43ade9ad6ab1b3ee560cc49958cac  opendbc/safety/modes/nissan.h
+c49ab4fc11610b3ef18bd331959623f8b3c11948406737e76ea32e728ceb4389  opendbc/safety/modes/psa.h
+db76513a2b068bb98ecca0a9b68dc6698719ee7bf865e3f7e31ca2f4beb5d011  opendbc/safety/modes/rivian.h
+6b3e9b70ddb9e13525c0b24dac48f7bf6e43b970a6e0d0b5cb534f5b4efdbe0b  opendbc/safety/modes/subaru.h
+fb55e9a1c40b790cd22307b48e472463850ce341fd225b54209760975e07b169  opendbc/safety/modes/subaru_preglobal.h
+76753412b9c959c672dec2f4c064d098f7512b4dbef957217e5c67a5eccb5132  opendbc/safety/modes/tesla.h
+a0dcf973e116e09bd74d0bf9372b2162590cc5ee58e8df5760ffcbdc83a24b96  opendbc/safety/modes/toyota.h
+1bd33b86573a19d30573f883fee6166fa44fea3a427984d2bd80787cd10df472  opendbc/safety/modes/volkswagen_common.h
+c0ddb0724ef2471ead8397f35f2c4d052557107f61af1527910cc8dc37da58ee  opendbc/safety/modes/volkswagen_meb.h
+e65391d26566560a328df46b0936bde4733bedc6cc8511d772299f9615e93d6b  opendbc/safety/modes/volkswagen_mlb.h
+fe69a673e6642cbf5b29b358cf80fb77cf09c3f0610c7a4bc2ec2af1d16e8264  opendbc/safety/modes/volkswagen_mqb.h
+1fe4909ff553a21a5c5bd2495a25db712454931f381ed4093d71b5a976bc4762  opendbc/safety/modes/volkswagen_pq.h
+d2c2d574fc6c03d7f41d79bc5d84ea2b788bae1dc500d25b0ab733c2751f1324  opendbc/safety/safety.h
+```

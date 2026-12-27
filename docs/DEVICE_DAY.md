@@ -1,0 +1,119 @@
+# First day with the phone
+
+Goal: one unattended run on the iPhone that answers what the Neural Engine will take, how fast it is, and how close
+its numbers are.
+
+Nothing below has been run on a Mac or an iPhone. The Xcode and `devicectl` steps follow Apple's documentation.
+Steps marked (unverified) are from memory or from third parties.
+
+## You need
+
+- A Mac with a current Xcode. It must support the iOS version on the phone (iOS 26 needs Xcode 26 or later).
+- The iPhone 17 and a USB cable.
+- An Apple ID. A free one works.
+- A charger for the phone.
+
+## Once
+
+1. Install Xcode from the Mac App Store. Open it once. Accept the licence and let it install the iOS components.
+2. Install [Homebrew](https://brew.sh), then run `brew install xcodegen`.
+3. In Xcode: Settings, Accounts, add your Apple ID. It gives you a "Personal Team".
+4. Tell the build who you are. In the repository:
+
+       cd ios && xcodegen generate && open OpenpilotPhone.xcodeproj
+
+   Select the OpenpilotPhone target, then Signing & Capabilities. Choose your Personal Team. Change the bundle
+   identifier to something of your own, like `com.yourname.openpilotphone`. Plug in the phone, pick it at the top of
+   the window and press Run once. This creates your signing certificate.
+
+   Then read your team id (unverified):
+
+       security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject
+
+   The team id is the ten characters after `OU=`. Write `ios/Local.xcconfig` (git ignores it):
+
+       DEVELOPMENT_TEAM = XXXXXXXXXX
+       PRODUCT_BUNDLE_IDENTIFIER = com.yourname.openpilotphone
+
+   `xcodegen generate` rewrites the project, so settings you choose in Xcode are lost. Keep them in this file.
+
+## On the phone
+
+1. Plug it in, unlock it, and answer "Trust This Computer" with Trust.
+2. Turn on Developer Mode: Settings, Privacy & Security, Developer Mode. The switch appears only after the phone has
+   been paired with Xcode. Restart when asked, then tap Enable and enter your passcode.
+3. If the first launch says "Untrusted Developer": Settings, General, VPN & Device Management, your Apple ID, Trust
+   (unverified).
+4. Set Settings, Display & Brightness, Auto-Lock to Never for the session.
+
+## Run it
+
+With the phone unlocked and on the charger:
+
+    sh scripts/run_on_phone.sh
+
+This builds, installs, starts the ladder and copies `ane_ladder.txt` and `ane_ladder.json` to
+`ios/phone-results/<time>/`. Leave the app in front. If the app dies, the script starts it again and the ladder skips
+the step it died in.
+
+Without the script: run the app from Xcode, tap "Run ANE ladder", then "Share the ladder report" (AirDrop to the Mac).
+The files also show in the Files app under On My iPhone, Openpilot Phone.
+
+Other things the script does: `selftest`, `selftest-ane`, `probe`, `live`, `fetch`. `FRESH=1` restarts an unfinished
+ladder from the beginning. The "Backend" picker in the app runs the live camera view on either route.
+
+Limits, so you can plan: each timing loop stops after 200 runs or 60 seconds, each 40-step error check after 60
+seconds, a compile or load is given up after 180 seconds, and the search for a failing piece stops after 7 minutes per
+program. How long a whole ladder takes on the phone is not known.
+
+Send back the whole `ios/phone-results/<time>/` folder, pass or fail. The report holds the phone model and iOS
+version, not personal data.
+
+## Reading the report
+
+The top of `ane_ladder.txt` is one line per step: status, compile and load seconds, median and p95 evaluate
+milliseconds, output error, pass. Details and Apple's own error text follow.
+
+Errors are compared with the float32 reference outputs in `fixtures/`. `pass = 1` means every step was inside the
+self-test limits (mean difference under 0.05, largest under 3.0). The model runs at 20 frames per second, so a frame
+has 50 ms for packing, evaluating and unpacking together.
+
+| step | what it asks | if it fails |
+|---|---|---|
+| `env` | are the private classes there, what does the phone say about its Neural Engine | missing classes: the direct route is closed on this iOS; read the `coreml` steps |
+| `identity` | can an app compile, load and run one convolution | compile error: Apple's text says why (sandbox, entitlement, format). Wrong values: our surface layout is wrong; the `modelAttributes` lines show what the model reports |
+| `io_order` | with several inputs, which order do they bind in | the number `order` is what worked: 0 as reported, 1 by name, 2 by signature |
+| `state` | do small inputs work, and the carried state | `rank4_needed = 1`: inputs must have four dimensions |
+| `piece1` ... | the model cut short, longer each step | the first failing piece narrows down where the compiler stops |
+| `whole_dropin_io16` | the model with all the exact Neural Engine rewrites (no `linear`) | see `chain_` below |
+| `whole_A_io16` | the model with only the four smallest exact rewrites | same |
+| `whole_base_io16` | the shipped model, float16 inputs | same |
+| `whole_coremlc` | the MIL Core ML's own compiler wrote, unchanged | same |
+| `chain_...` | runs only for a program that failed whole: which operations are refused | `REFUSED alone` names them with Apple's text. `covers the whole program` means the model still runs, with the refused operations done on the CPU. That is a fallback for correct numbers, not for speed |
+| `qos` | does the priority class change the evaluate time | |
+| `coreml_...` | the same model through Core ML, each compute setting | large errors here are a finding: on the iOS 26 simulator Core ML gives different numbers for this model |
+| `plan_...` | where Core ML itself would put each operation | |
+
+A step marked `crashed` ended the app. Its title says which program and how far.
+
+Useful lines to search for: `ASSUMPTION` (the model did not report something and we guessed), `copied each step`
+(the state could not be carried without copying), `compiled before: 1` (the compile time is a cached one).
+
+## Every 7 days
+
+A free Apple ID's signing lasts 7 days. After that the app will not open. Run the script again with the phone
+plugged in. A free account also allows only a few such apps on the phone at once.
+
+## If something goes wrong
+
+- `No profiles for ...` or `failed to register bundle identifier`: pick another bundle identifier in
+  `ios/Local.xcconfig`.
+- The script cannot pick the phone: `xcrun devicectl list devices`, then `DEVICE=<name> sh scripts/run_on_phone.sh`.
+- `devicectl` refuses an option: `xcrun devicectl help device process launch` shows what your Xcode takes. Use the
+  button in the app meanwhile.
+- The phone gets hot: the report records the thermal state of every step. Let it cool and use `FRESH=1`.
+
+## The car
+
+Not part of this day. Read [DEMO_SAFETY.md](DEMO_SAFETY.md) before the phone goes anywhere near a car. The app's
+"Car link" section only connects and shows the bridge's state; the camera pipeline sends nothing over it.

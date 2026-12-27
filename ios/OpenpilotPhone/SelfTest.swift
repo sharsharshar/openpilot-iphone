@@ -102,8 +102,10 @@ enum SelfTest {
         return withUnsafeBytes(of: &pos) { $0.bindMemory(to: Float.self)[32 * 3] }
     }
 
-    /// Blocking; call from a background queue. Returns (passed, full text).
-    static func run(units: MLComputeUnits) -> (passed: Bool, text: String) {
+    /// Blocking; call from a background queue. Returns (passed, full text). Without `makeBackend` the model runs in
+    /// Core ML with `units`; `backendName` labels another backend and its report file (selftest_<name>.txt).
+    static func run(units: MLComputeUnits, backendName: String? = nil,
+                    makeBackend: (() throws -> DrivingBackend)? = nil) -> (passed: Bool, text: String) {
         var lines: [String] = []
         func emit(_ s: String) {
             lines.append(s)
@@ -120,9 +122,19 @@ enum SelfTest {
             var setPassed = true
             var worstCurv: Double = 0, worstAccel: Double = 0, worstPlanX: Double = 0, worstLane: Double = 0
             do {
-                emit("\(tag) start compute_units \(units.rawValue)")
+                if let name = backendName {
+                    emit("\(tag) start backend \(name)")
+                } else {
+                    emit("\(tag) start compute_units \(units.rawValue)")
+                }
                 let fixtures = try Fixtures.load(set)
-                let runner = try ModelRunner(computeUnits: units)   // fresh model state for each set
+                let runner: DrivingBackend   // fresh model state for each set
+                if let make = makeBackend {
+                    runner = try make()
+                    runner.resetState()
+                } else {
+                    runner = try ModelRunner(computeUnits: units)
+                }
                 var prevGot = op_result_t(), prevRef = op_result_t()
                 var havePrev = false
                 for i in 0..<Fixtures.steps {
@@ -183,11 +195,11 @@ enum SelfTest {
 
         let text = lines.joined(separator: "\n") + "\n"
         if let dir = documentsURL() {
-            let url = dir.appendingPathComponent("selftest.txt")
+            let url = dir.appendingPathComponent(backendName.map { "selftest_\($0).txt" } ?? "selftest.txt")
             do {
                 try text.write(to: url, atomically: true, encoding: .utf8)
             } catch {
-                NSLog("SELFTEST could not write selftest.txt: %@", "\(error)")
+                NSLog("SELFTEST could not write %@: %@", url.lastPathComponent, "\(error)")
             }
         }
         return (passed, text)
