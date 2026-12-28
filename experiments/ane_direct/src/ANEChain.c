@@ -40,6 +40,7 @@ struct ane_chain {
     ane_options opt;
     segment seg[MAX_SEG];
     int nseg, complete;
+    int broken;                      /* a piece failed for a reason that says nothing about its operations */
     tensor *t;
     int nt, cap_t;
     int nin, nout, in[MAX_PORT], out[MAX_PORT], state_from[MAX_PORT];
@@ -108,14 +109,6 @@ static ane_runner *try_piece_as(ane_chain *c, int first, int last, int rank4) {
     c->why[0] = 0;
     char *text = ac_mil_cut(c->mil, first, last, err, sizeof err);
     if (!text) { snprintf(c->why, sizeof c->why, "cannot cut: %s", err); return NULL; }
-    if (rank4) {
-        ac_mil *m = ac_mil_parse(text, strlen(text), err, sizeof err);
-        char *wrapped = m ? ac_mil_rank4(m, err, sizeof err) : NULL;
-        ac_mil_free(m);
-        free(text);
-        if (!wrapped) { snprintf(c->why, sizeof c->why, "cannot wrap: %s", err); return NULL; }
-        text = wrapped;
-    }
     snprintf(piece, sizeof piece, "%s/piece%d", c->work, c->pieces++);
     mkdir(piece, 0700);
     snprintf(path, sizeof path, "%s/model.mil", piece);
@@ -130,12 +123,16 @@ static ane_runner *try_piece_as(ane_chain *c, int first, int last, int rank4) {
         unlink(path);
         if (link(from, path) != 0) ok = write_file(path, c->weights, c->weights_len);
     }
-    if (!ok) { snprintf(c->why, sizeof c->why, "cannot write the piece to %s", piece); return NULL; }
+    if (!ok) { snprintf(c->why, sizeof c->why, "cannot write the piece to %s", piece); c->broken = 1; return NULL; }
+    int stage = ANE_OPEN_OK;
     ane_options o = c->opt;
     o.program_dir = piece;
     o.no_state = 1;
+    o.stage = &stage;
+    if (rank4) o.rank4_ports = 1;
     c->attempts++;
     ane_runner *r = ane_open(&o, c->why, sizeof c->why);
+    if (!r && (stage == ANE_OPEN_CLASSES || stage == ANE_OPEN_LAYOUT || stage == ANE_OPEN_SURFACE)) c->broken = 1;
     /* the compiler has read the files; keep the disk use of a long search small */
     snprintf(path, sizeof path, "%s/weights/weight.bin", piece);
     unlink(path);
@@ -173,6 +170,13 @@ static void add_segment(ane_chain *c, int first, int last, ane_runner *r) {
     s->runner = r;
 }
 
+static int stopped(ane_chain *c, int s) {
+    if (!c->broken) return 0;
+    report(c, "STOPPED at operation %d, not the compiler's doing: %.1500s", s, c->why);
+    c->complete = 0;
+    return 1;
+}
+
 /* An operation the compiler does not take: CPU when there is code for it. */
 static void cpu_or_gap(ane_chain *c, int k) {
     if (ac_host_can(c->mil, k)) add_segment(c, k, k + 1, NULL);
@@ -193,9 +197,11 @@ static void search(ane_chain *c) {
         if (known_refused(c, s)) { cpu_or_gap(c, s); s++; continue; }
         int limit = s + 1;
         while (limit < n && !known_refused(c, limit)) limit++;
-        ane_runner *best = try_piece(c, s, limit);
+        int skip = c->opt.skip_whole && s == 0 && limit == n && n > 1;
+        ane_runner *best = skip ? NULL : try_piece(c, s, limit);
         if (best) { add_segment(c, s, limit, best); s = limit; continue; }
-        report(c, "operations %d..%d do not compile together: %.300s", s, limit - 1, c->why);
+        if (stopped(c, s)) return;
+        if (!skip) report(c, "operations %d..%d do not compile together: %.300s", s, limit - 1, c->why);
         /* largest prefix that compiles; assumes a prefix of a compilable piece compiles too */
         int lo = s, hi = limit;
         while (hi - lo > 1 && now_s() <= c->deadline) {
@@ -203,6 +209,7 @@ static void search(ane_chain *c) {
             ane_runner *r = try_piece(c, s, mid);
             if (r) { ane_close(best); best = r; lo = mid; }
             else hi = mid;
+            if (stopped(c, s)) { ane_close(best); return; }
         }
         if (hi - lo > 1) {                     /* out of time: keep what compiled */
             if (best) { add_segment(c, s, lo, best); s = lo; }
@@ -211,11 +218,13 @@ static void search(ane_chain *c) {
         int bad = hi - 1;
         if (best) add_segment(c, s, lo, best);
         ane_runner *alone = bad == s && limit == s + 1 ? NULL : try_piece(c, bad, bad + 1);
+        if (stopped(c, bad)) return;
         if (!alone) {
             char first_why[sizeof c->why];
             snprintf(first_why, sizeof first_why, "%s", c->why);
             if (limit == s + 1) snprintf(first_why, sizeof first_why, "(see the line above)");
             alone = try_piece_as(c, bad, bad + 1, 1);       /* is it the port ranks rather than the operation? */
+            if (stopped(c, bad)) return;
             if (alone) report(c, "operation %d (%s) compiles only with rank-4 ports. Plain: %.600s", bad, ac_mil_op_type(c->mil, bad), first_why);
             else snprintf(c->why, sizeof c->why, "%s", first_why);
         }

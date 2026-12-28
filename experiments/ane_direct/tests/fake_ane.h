@@ -4,12 +4,14 @@
 #ifndef FAKE_ANE_H
 #define FAKE_ANE_H
 
-enum { FAKE_REPORT_FULL, FAKE_REPORT_NONE, FAKE_REPORT_PERMUTED, FAKE_REPORT_STATE_STRIDE };
+enum { FAKE_REPORT_FULL, FAKE_REPORT_NONE, FAKE_REPORT_PERMUTED, FAKE_REPORT_STATE_STRIDE,
+       FAKE_REPORT_OTHER_KEYS /* 64-byte rows, reported under names the runner does not know */ };
 
 typedef struct {
     int report;              /* FAKE_REPORT_... */
     char reject_ops[128];    /* op types, space separated: compiling a program that has one fails */
     int need_weights_offset; /* the weights dictionary offset that compiles */
+    int need_rank4;          /* compiling a program with a port of lower rank fails */
     double hang_s;           /* evaluate sleeps this long */
     int raise;               /* evaluate raises an exception */
     int fail_eval;           /* evaluate returns NO with an error */

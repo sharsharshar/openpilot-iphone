@@ -192,9 +192,12 @@ static void testRunner(void) {
     r = ane_open(&o, err, sizeof err);
     CHECK(!r && strstr(err, "permutation"), "permuted layout refused: %s", err);
     ane_close(r);
+    int stage = -1;
+    o.stage = &stage;
+    CHECK(!ane_open(&o, err, sizeof err) && stage == ANE_OPEN_LAYOUT, "stage %d for a layout failure", stage);
     o.assume_layout = 1;
     r = ane_open(&o, err, sizeof err);
-    CHECK(r && ane_get_info(r)->assumed_layouts == 7, "assume_layout: %s", err);
+    CHECK(r && stage == ANE_OPEN_OK && ane_get_info(r)->assumed_layouts == 7, "assume_layout: %s", err);
     ane_close(r);
     o.assume_layout = 0;
 
@@ -207,8 +210,20 @@ static void testRunner(void) {
     fake_reset();
     strcpy(gFake.reject_ops, "conv");
     r = ane_open(&o, err, sizeof err);
-    CHECK(!r && strstr(err, "unsupported operation conv") && strstr(err, "fake.ane"), "Apple's text is returned: %s", err);
+    CHECK(!r && strstr(err, "unsupported operation conv") && strstr(err, "fake.ane") && stage == ANE_OPEN_COMPILE, "Apple's text is returned: %s", err);
     ane_close(r);
+
+    // four-dimensional ports, same values
+    fake_reset();
+    gFake.need_rank4 = 1;
+    r = ane_open(&o, err, sizeof err);
+    CHECK(!r && strstr(err, "four dimensions"), "low-rank ports refused: %s", err);
+    o.rank4_ports = 1;
+    r = ane_open(&o, err, sizeof err);
+    CHECK(r && ane_input_port(r, 2, &p) && p.rank == 4 && p.is_state && !strcmp(p.name, "state_s__r4"), "rank-4 ports: %s", err);
+    if (r) CHECK(steps(r) == 0, "values with rank-4 ports");
+    ane_close(r);
+    o.rank4_ports = 0;
 
     fake_reset();
     o.eval_timeout_s = 0.2;
@@ -292,6 +307,30 @@ static void testChain(void) {
         for (int i = 0; i < 96; i++) wrong += fabsf(got[i] - whole[i]) > 0.002f;
         CHECK(wrong == 0, "chain differs from the whole program in %d values", wrong);
     }
+    ane_chain_close(c);
+
+    // the search can start below the whole program, and with wrapped ports
+    fake_reset();
+    gFake.need_rank4 = 1;
+    strcpy(gFake.reject_ops, "gelu");
+    o.skip_whole = o.rank4_ports = 1;
+    c = ane_chain_open(&o, work.UTF8String, 60, err, sizeof err);
+    CHECK(c && ane_chain_complete(c) && !strstr(ane_chain_report(c), "operations 0..7 do not"), "skip_whole: %s\n%s", err, ane_chain_report(c));
+    if (c) {
+        CHECK(chainSteps(c, got), "chain with rank-4 ports runs");
+        int wrong = 0;
+        for (int i = 0; i < 96; i++) wrong += fabsf(got[i] - whole[i]) > 0.002f;
+        CHECK(wrong == 0, "rank-4 chain differs in %d values", wrong);
+    }
+    ane_chain_close(c);
+    o.skip_whole = o.rank4_ports = 0;
+
+    // a layout that cannot be used is not a refused operation: the search stops and nothing moves to the CPU
+    fake_reset();
+    gFake.report = FAKE_REPORT_PERMUTED;
+    c = ane_chain_open(&o, work.UTF8String, 60, err, sizeof err);
+    CHECK(c && !ane_chain_complete(c) && ane_chain_segments(c, &ane, &cpu) == 0 && strstr(ane_chain_report(c), "STOPPED at operation 0") &&
+          !strstr(ane_chain_report(c), "REFUSED"), "layout failure: %s\n%s", err, ane_chain_report(c));
     ane_chain_close(c);
 
     // a refused convolution also runs on the CPU

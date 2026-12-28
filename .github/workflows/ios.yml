@@ -17,6 +17,7 @@ on:
       - 'experiments/coyote/**'
       - 'experiments/ane_training_iphone/**'
       - 'experiments/openpilot_1_0/**'
+      - 'control/**'
       - 'firmware/**'
       - 'hardware/**'
       - 'docs/**'
@@ -71,10 +72,11 @@ jobs:
             build 2>&1 | tee artifacts/xcodebuild_iphoneos.log
       # The app carries the package's weight.bin next to the compiled model on purpose (the programs' weights are built
       # from it). This records whether Core ML's compiler keeps the file unchanged, in which case one copy would do.
-      - name: Compare the two weight files in the app
-        continue-on-error: true
+      - name: Check the identifier, compare the two weight files in the app
         run: |
           APP=$(find build/Build/Products -maxdepth 2 -name 'OpenpilotPhone.app' | head -n 1)
+          ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")
+          test "$ID" = com.example.openpilotphone || { echo "bundle identifier is '$ID': Config/Signing.xcconfig is not used"; exit 1; }
           ls -la "$APP" "$APP/ANEPrograms" | tee artifacts/app_contents.txt
           if cmp "$APP/weight.bin" "$APP/driving_supercombo.mlmodelc/weights/weight.bin"; then
             echo "compiled weight.bin is identical to the package's" | tee -a artifacts/app_contents.txt

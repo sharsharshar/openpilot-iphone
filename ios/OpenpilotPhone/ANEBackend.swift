@@ -65,6 +65,15 @@ enum ANEPrograms {
         return caches.appendingPathComponent("anedirect", isDirectory: true)
     }
 
+    /// Hard link where that works, else a copy.
+    static func link(_ from: URL, _ to: URL) throws {
+        do {
+            try FileManager.default.linkItem(at: from, to: to)
+        } catch {
+            try FileManager.default.copyItem(at: from, to: to)
+        }
+    }
+
     static func makeDirectory(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
@@ -135,8 +144,7 @@ enum ANEPrograms {
         try? FileManager.default.removeItem(at: dir)
         try makeDirectory(dir.appendingPathComponent("weights", isDirectory: true))
         try Data(bytes: cut, count: strlen(cut)).write(to: dir.appendingPathComponent("model.mil"))
-        try FileManager.default.linkItem(at: whole.appendingPathComponent("weights/weight.bin"),
-                                         to: dir.appendingPathComponent("weights/weight.bin"))
+        try link(whole.appendingPathComponent("weights/weight.bin"), dir.appendingPathComponent("weights/weight.bin"))
         return dir
     }
 
@@ -183,6 +191,8 @@ final class ANELog {
 struct ANESettings {
     var order: Int32 = Int32(ANE_ORDER_AUTO)
     var assumeLayout = false
+    var rank4 = false               // every port wrapped to four dimensions
+    var skipWhole = false           // chains only: the whole program is known to fail
     var carryState = true
     var qos: UInt32 = 0
     var compileTimeout: Double = 180
@@ -217,6 +227,8 @@ final class ANENet {
         o.program_dir = UnsafePointer(dir)
         o.order = s.order
         o.assume_layout = s.assumeLayout ? 1 : 0
+        o.rank4_ports = s.rank4 ? 1 : 0
+        o.skip_whole = s.skipWhole ? 1 : 0
         o.no_state = s.carryState ? 0 : 1
         o.qos = s.qos
         o.compile_timeout_s = s.compileTimeout

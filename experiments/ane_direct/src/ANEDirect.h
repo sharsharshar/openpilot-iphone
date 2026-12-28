@@ -18,17 +18,24 @@ typedef void (*ane_log_fn)(void *ctx, const char *line);
  * back to byte order of the names (a third party's report for macOS), saying so in the log. */
 enum { ANE_ORDER_AUTO = 0, ANE_ORDER_NAME = 1, ANE_ORDER_SIGNATURE = 2 };
 
+/* Where ane_open stopped. COMPILE and LOAD are the Neural Engine's own answer to the program; the others are not. */
+enum { ANE_OPEN_OK = 0, ANE_OPEN_PROGRAM, ANE_OPEN_CLASSES, ANE_OPEN_COMPILE, ANE_OPEN_LOAD, ANE_OPEN_LAYOUT, ANE_OPEN_SURFACE };
+
 typedef struct {
     const char *program_dir;     /* model.mil and, if the program has constants, weights/weight.bin */
     unsigned qos;                /* 0: 21 */
     int order;                   /* ANE_ORDER_... */
     int assume_layout;           /* 1: ignore the reported strides, use 64-byte rows */
+    int rank4_ports;             /* 1: give the compiler the program with every port wrapped to four dimensions; such a port
+                                    is then called <name>__r4 */
     int no_state;                /* 1: do not carry next_state_x into state_x */
     int purge_first;             /* 1: ask Apple to drop its compiled copy first, to time a cold compile */
+    int skip_whole;              /* ane_chain_open only: the whole program is known to fail, start with parts of it */
     double compile_timeout_s;    /* 0: 180. Used for compile, load and unload */
     double eval_timeout_s;       /* 0: 5 */
     ane_log_fn log;
     void *log_ctx;
+    int *stage;                  /* if not NULL, ane_open writes an ANE_OPEN_... value here */
     const char *class_prefix;    /* tests only: use <prefix>_ANERequest etc. and do not load Apple's framework */
 } ane_options;
 

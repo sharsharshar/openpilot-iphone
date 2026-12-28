@@ -17,6 +17,7 @@ final class ANELadder {
 
     struct Report: Codable {
         var started: String
+        var build: String? = nil        // which build of the app wrote it
         var finished: Bool = false
         var rungs: [Rung] = []
     }
@@ -50,15 +51,31 @@ final class ANELadder {
         self.quick = quick
         self.progress = progress
         let now = ISO8601DateFormatter().string(from: Date())
-        report = Report(started: now)
-        if !fresh, let data = try? Data(contentsOf: documents.appendingPathComponent("ane_ladder.json")),
-           var old = try? JSONDecoder().decode(Report.self, from: data), !old.finished {
+        report = Report(started: now, build: ANELadder.build())
+        let file = documents.appendingPathComponent("ane_ladder.json")
+        guard let data = try? Data(contentsOf: file) else { return }
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        let decoded = try? decoder.decode(Report.self, from: data)
+        if !fresh, var old = decoded, !old.finished, old.build == report.build {
             for i in old.rungs.indices where old.rungs[i].status == "running" {
                 old.rungs[i].status = "crashed"
                 old.rungs[i].notes.append("the app ended during this rung; it is skipped on resume")
             }
             report = old
+        } else {
+            // finished, unreadable or from another build: kept under another name
+            let kept = documents.appendingPathComponent("ane_ladder_before.json")
+            try? FileManager.default.removeItem(at: kept)
+            try? FileManager.default.moveItem(at: file, to: kept)
         }
+    }
+
+    /// Modification time of the executable: changes with every build that is installed.
+    private static func build() -> String {
+        guard let path = Bundle.main.executablePath,
+              let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date else { return "?" }
+        return ISO8601DateFormatter().string(from: date)
     }
 
     // MARK: rungs and files
@@ -104,7 +121,7 @@ final class ANELadder {
         print("ANELADDER rung \(id) \(report.rungs[i].status)")
     }
 
-    private static let summaryColumns = ["compile_s", "load_s", "eval_median_ms", "eval_p95_ms", "max_abs", "mean_abs", "pass", "steps"]
+    private static let summaryColumns = ["compile_s", "load_s", "eval_median_ms", "eval_p95_ms", "max_abs", "mean_abs", "pass", "steps", "ane_pieces", "cpu_pieces"]
 
     private func text() -> String {
         var out = "ANE ladder, started \(report.started), \(report.finished ? "finished" : "NOT finished")\n\n"
@@ -229,10 +246,19 @@ final class ANELadder {
         }
     }
 
+    /// What the small rungs found out about this device, used by every later one.
     private var settings: ANESettings {
         var s = ANESettings()
         if let order = done("io_order")?.numbers["order"] { s.order = Int32(order) }
+        s.assumeLayout = done("identity")?.numbers["assume_layout"] == 1
+        s.rank4 = done("state")?.numbers["rank4_needed"] == 1
         return s
+    }
+
+    private func with(_ s: ANESettings, _ change: (inout ANESettings) -> Void) -> ANESettings {
+        var copy = s
+        change(&copy)
+        return copy
     }
 
     // MARK: small synthetic programs
@@ -275,24 +301,37 @@ final class ANELadder {
         for i in 0..<buffer.count { buffer[i] = Float(i % m - m / 2) / 8 }
     }
 
-    private func identityRung(_ e: Entry, qos: UInt32, checkOnly: Bool) throws {
-        var s = ANESettings()
-        s.qos = qos
-        let net = try open(e, identityProgram(), s)
-        let x = net.input("x")!, y = net.output("y")!
-        pattern(x, 17)
-        _ = try net.step()
-        var mx = 0.0, mean = 0.0
-        ac_diff(y.baseAddress!, x.baseAddress!, x.count, &mx, &mean)
-        e.numbers["max_abs"] = mx
-        e.numbers["mean_abs"] = mean
-        if mx != 0 { e.fail("identity convolution output differs from its input: the surface layout or the route is wrong") }
-        if !checkOnly {
-            try time(e) {
-                let t = try net.step()
-                return (t.packMs, t.evalMs, t.unpackMs)
+    private func identityRung(_ e: Entry, qos: UInt32) throws {
+        let program = try identityProgram()
+        let known = done("identity")?.numbers["assume_layout"]
+        for assume in known.map({ [$0 == 1] }) ?? [false, true] {
+            e.note("-- surface layout \(assume ? "assumed (64-byte rows)" : "as the model reports it")")
+            let s = with(ANESettings()) { $0.qos = qos; $0.assumeLayout = assume }
+            do {
+                let net = try open(e, program, s)
+                e.numbers["opened"] = 1
+                let x = net.input("x")!, y = net.output("y")!
+                pattern(x, 17)
+                _ = try net.step()
+                var mx = 0.0, mean = 0.0
+                ac_diff(y.baseAddress!, x.baseAddress!, x.count, &mx, &mean)
+                e.numbers["max_abs"] = mx
+                e.numbers["mean_abs"] = mean
+                if mx != 0 {
+                    e.note("the output differs from the input")
+                    continue
+                }
+                e.numbers["assume_layout"] = assume ? 1 : 0
+                try time(e) {
+                    let t = try net.step()
+                    return (t.packMs, t.evalMs, t.unpackMs)
+                }
+                return
+            } catch {
+                e.note("error: \(error)")
             }
         }
+        e.fail("no working identity convolution: see Apple's text or the wrong values above")
     }
 
     /// Three inputs and two outputs whose signature order differs from their name order: which binding gives the
@@ -307,8 +346,7 @@ final class ANELadder {
         """
         let dir = try writeProgram("probe_order", body)
         for (label, order) in [("as the model reports", ANE_ORDER_AUTO), ("by name", ANE_ORDER_NAME), ("by signature", ANE_ORDER_SIGNATURE)] {
-            var s = ANESettings()
-            s.order = Int32(order)
+            let s = with(settings) { $0.order = Int32(order) }
             e.note("-- binding \(label)")
             do {
                 let net = try open(e, dir, s)
@@ -347,23 +385,11 @@ final class ANELadder {
             } -> (twice, pairtwice, seen, next_state_s);
 
         """
-        let plain = try writeProgram("probe_state", body)
-        var dirs = [("ports as the model has them", plain, "rank4_needed", 0.0)]
-        let text = try Data(contentsOf: plain.appendingPathComponent("model.mil"))
-        var err = [CChar](repeating: 0, count: 300)
-        let parsed = text.withUnsafeBytes { raw in ac_mil_parse(raw.bindMemory(to: CChar.self).baseAddress, raw.count, &err, err.count) }
-        if let mil = parsed, let wrapped = ac_mil_rank4(mil, &err, err.count) {
-            let dir = ANEPrograms.workRoot().appendingPathComponent("probe_state_r4", isDirectory: true)
-            try ANEPrograms.makeDirectory(dir)
-            try Data(bytes: wrapped, count: strlen(wrapped)).write(to: dir.appendingPathComponent("model.mil"))
-            free(wrapped)
-            dirs.append(("ports wrapped to rank 4", dir, "rank4_needed", 1.0))
-        }
-        ac_mil_free(parsed)
-        for (label, dir, key, value) in dirs {
-            e.note("-- \(label)")
+        let program = try writeProgram("probe_state", body)
+        for rank4 in [false, true] {
+            e.note("-- ports \(rank4 ? "wrapped to rank 4" : "as the model has them")")
             do {
-                let net = try open(e, dir, settings)
+                let net = try open(e, program, with(settings) { $0.rank4 = rank4 })
                 pattern(net.input("desire")!, 5)
                 pattern(net.input("pair")!, 3)
                 var wrong = 0
@@ -377,7 +403,7 @@ final class ANELadder {
                 }
                 e.note("\(wrong) wrong values over 4 steps")
                 if wrong == 0 {
-                    e.numbers[key] = value
+                    e.numbers["rank4_needed"] = rank4 ? 1 : 0
                     return
                 }
             } catch {
@@ -445,47 +471,28 @@ final class ANELadder {
         }
     }
 
-    private func rank4Directory(of name: String) throws -> URL {
-        let whole = try ANEPrograms.directory(name)
-        let text = try Data(contentsOf: whole.appendingPathComponent("model.mil"))
-        var err = [CChar](repeating: 0, count: 300)
-        let parsed = text.withUnsafeBytes { raw in ac_mil_parse(raw.bindMemory(to: CChar.self).baseAddress, raw.count, &err, err.count) }
-        guard let mil = parsed else { throw ANEError("MIL: \(String(cString: err))") }
-        defer { ac_mil_free(mil) }
-        guard let wrapped = ac_mil_rank4(mil, &err, err.count) else { throw ANEError(String(cString: err)) }
-        defer { free(wrapped) }
-        let dir = ANEPrograms.workRoot().appendingPathComponent("\(name)_r4", isDirectory: true)
-        try? FileManager.default.removeItem(at: dir)
-        try ANEPrograms.makeDirectory(dir.appendingPathComponent("weights", isDirectory: true))
-        try Data(bytes: wrapped, count: strlen(wrapped)).write(to: dir.appendingPathComponent("model.mil"))
-        try FileManager.default.linkItem(at: whole.appendingPathComponent("weights/weight.bin"),
-                                         to: dir.appendingPathComponent("weights/weight.bin"))
-        return dir
-    }
-
     private func wholeRung(_ e: Entry, _ name: String) throws {
+        let directory = try ANEPrograms.directory(name)
+        let plain = settings
         var net: ANENet? = nil
-        var s = settings
         do {
-            net = try open(e, ANEPrograms.directory(name), s)
+            net = try open(e, directory, plain)
         } catch {
-            e.note("whole program as written: \(error)")
-            if "\(error)".hasPrefix("layout of") {
-                s.assumeLayout = true
-                e.note("-- again with assumed layouts (the report could not be used)")
-                net = try? open(e, ANEPrograms.directory(name), s)
-            }
-            if net == nil {
-                e.note("-- again with rank-4 ports")
+            e.note("does not open whole: \(error)")
+            let layout = "\(error)".hasPrefix("layout of")
+            if layout ? !plain.assumeLayout : !plain.rank4 {
+                e.note("-- again with \(layout ? "assumed layouts" : "rank-4 ports")")
                 do {
-                    net = try open(e, rank4Directory(of: name), s)
+                    net = try open(e, directory, with(plain) { if layout { $0.assumeLayout = true } else { $0.rank4 = true } })
                 } catch {
-                    e.fail("does not compile or load whole: \(error)")
-                    return
+                    e.note("does not open whole: \(error)")
                 }
             }
         }
-        guard let loaded = net else { return }
+        guard let loaded = net else {
+            e.fail("the whole program does not open")
+            return
+        }
         e.numbers["whole_ok"] = 1
         let backend = try ANEBackend(net: loaded)
         try sequences(e) { backend }
@@ -507,10 +514,14 @@ final class ANELadder {
     }
 
     private func chainRung(_ e: Entry, _ name: String) throws {
+        if done("identity")?.numbers["opened"] == nil {
+            e.fail("not run: not even the identity convolution opens here, so there is nothing to search for")
+            return
+        }
         let log = ANELog()
         let net: ANENet
         do {
-            net = try ANENet(chained: ANEPrograms.directory(name), budget: quick ? 20 : 420, settings: settings, log: log)
+            net = try ANENet(chained: ANEPrograms.directory(name), budget: quick ? 20 : 420, settings: with(settings) { $0.skipWhole = true }, log: log)
         } catch {
             e.notes += log.lines.filter { !$0.hasPrefix("-[model") }
             throw error
@@ -521,6 +532,10 @@ final class ANELadder {
         e.numbers["cpu_pieces"] = Double(pieces.cpu)
         guard net.isComplete else {
             e.fail("the pieces that compile do not cover the program (see NOT COVERED / REFUSED above)")
+            return
+        }
+        if pieces.ane == 0 {
+            e.fail("no piece runs on the Neural Engine")
             return
         }
         let backend = try ANEBackend(net: net)
@@ -604,7 +619,7 @@ final class ANELadder {
             e.note(ANEProbeEnvironment(nil))
         }
         rung("identity", "one synthetic convolution (identity, 256 channels): route, compile, evaluate") { e in
-            try identityRung(e, qos: 0, checkOnly: false)
+            try identityRung(e, qos: 0)
         }
         rung("io_order", "three inputs and two outputs: which binding order is right") { e in try ioOrderRung(e) }
         rung("state", "rank 1 and 2 ports and a carried state") { e in try stateRung(e) }
@@ -635,7 +650,7 @@ final class ANELadder {
         rung("qos", "identity convolution at QoS 9, 21 and 33") { e in
             for q: UInt32 in [9, 21, 33] {
                 let sub = Entry()
-                try identityRung(sub, qos: q, checkOnly: false)
+                try identityRung(sub, qos: q)
                 e.note("qos \(q): median \(sub.numbers["eval_median_ms"] ?? -1) ms, p95 \(sub.numbers["eval_p95_ms"] ?? -1) ms")
                 e.numbers["qos\(q)_median_ms"] = sub.numbers["eval_median_ms"]
             }

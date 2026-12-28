@@ -519,13 +519,24 @@ static void unload(ANERunnerImpl *r) {
     if (!r->dead) removeTmpDir(r);
 }
 
-static BOOL openInto(ANERunnerImpl *r, const ane_options *o, char *err, size_t n) {
+static BOOL openInto(ANERunnerImpl *r, const ane_options *o, char *err, size_t n, int *stage) {
+    *stage = ANE_OPEN_PROGRAM;
     NSString *dir = [NSString stringWithUTF8String:o->program_dir ?: ""];
     r.milData = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"model.mil"]];
     if (!r.milData) { fail(err, n, @"cannot read model.mil in %@", dir); return NO; }
     r.weights = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"weights/weight.bin"] options:NSDataReadingMappedIfSafe error:nil];
     char why[300] = "";
     r->mil = ac_mil_parse((const char *)r.milData.bytes, r.milData.length, why, sizeof why);
+    if (r->mil && o->rank4_ports) {
+        char *text = ac_mil_rank4(r->mil, why, sizeof why);
+        ac_mil_free(r->mil);
+        r->mil = NULL;
+        if (text) {
+            r.milData = [NSData dataWithBytes:text length:strlen(text)];
+            free(text);
+            r->mil = ac_mil_parse((const char *)r.milData.bytes, r.milData.length, why, sizeof why);
+        }
+    }
     if (!r->mil) { fail(err, n, @"MIL: %s", why); return NO; }
     int nin = ac_mil_num_params(r->mil), nout = ac_mil_num_outputs(r->mil);
     if (nin < 1 || nin > ANE_MAX_PORTS || nout < 1 || nout > ANE_MAX_PORTS) { fail(err, n, @"%d inputs and %d outputs are not supported", nin, nout); return NO; }
@@ -539,8 +550,11 @@ static BOOL openInto(ANERunnerImpl *r, const ane_options *o, char *err, size_t n
     r->nout = nout;
     say(r, @"program %@: %d inputs, %d outputs, %d operations, weights %lu bytes, qos %u", dir.lastPathComponent, nin, nout,
         ac_mil_num_ops(r->mil), (unsigned long)r.weights.length, r->qos);
+    *stage = ANE_OPEN_CLASSES;
     if (!findClasses(r, o->class_prefix, err, n)) return NO;
+    *stage = ANE_OPEN_COMPILE;
     if (!compileModel(r, o, dir, err, n)) return NO;
+    *stage = ANE_OPEN_LOAD;
     if (!r->loaded) {
         char lw[2048] = "";
         if (!bounded(r, JOB_LOAD, nil, r->compileTimeout, lw, sizeof lw)) { fail(err, n, @"load failed: %s", lw); return NO; }
@@ -548,15 +562,21 @@ static BOOL openInto(ANERunnerImpl *r, const ane_options *o, char *err, size_t n
         r->info.load_s = r->job.ms / 1000.0;
         say(r, @"load: ok in %.3f s", r->info.load_s);
     }
+    *stage = ANE_OPEN_LAYOUT;
     id attrs = nil;
     if (has(r.model, @"modelAttributes", 0)) attrs = ((id (*)(id, SEL))objc_msgSend)(r.model, SEL_("modelAttributes"));
     say(r, @"-[model modelAttributes] = %@", attrs ? clip([attrs description], 6000) : @"(not available)");
     if (!placePorts(r, o, r->in, nin, @"input", attrs, err, n)) return NO;
     if (!placePorts(r, o, r->out, nout, @"output", attrs, err, n)) return NO;
-    return buildSurfaces(r, o, err, n);
+    *stage = ANE_OPEN_SURFACE;
+    if (!buildSurfaces(r, o, err, n)) return NO;
+    *stage = ANE_OPEN_OK;
+    return YES;
 }
 
 ane_runner *ane_open(const ane_options *options, char *err, size_t err_len) {
+    int stage = ANE_OPEN_PROGRAM;
+    if (options && options->stage) *options->stage = stage;
     if (err && err_len) err[0] = 0;
     if (!options || !options->program_dir) { fail(err, err_len, @"no program directory"); return NULL; }
     @autoreleasepool {
@@ -572,10 +592,11 @@ ane_runner *ane_open(const ane_options *options, char *err, size_t err_len) {
         r->done = dispatch_semaphore_create(0);
         BOOL ok = NO;
         @try {
-            ok = openInto(r, options, err, err_len);
+            ok = openInto(r, options, err, err_len, &stage);
         } @catch (NSException *ex) {
             fail(err, err_len, @"exception %@: %@", ex.name, ex.reason);
         }
+        if (options->stage) *options->stage = stage;
         if (!ok) {
             say(r, @"open failed: %s", err ?: "?");
             unload(r);

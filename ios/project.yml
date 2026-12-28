@@ -3,11 +3,11 @@ options:
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
-# Signing team and bundle identifier come from Signing.xcconfig (and the git-ignored Local.xcconfig it includes), so
+# Signing team and bundle identifier come from Config/Signing.xcconfig (and the git-ignored Local.xcconfig it includes), so
 # they are not repeated here: a setting in this file would win over the xcconfig.
 configFiles:
-  Debug: Signing.xcconfig
-  Release: Signing.xcconfig
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -112,5 +112,5 @@ targets:
         # We load the model with the generic MLModel API, so skip Xcode's generated model class.
         COREML_CODEGEN_LANGUAGE: None
         # Signing: simulator builds need none (CI passes CODE_SIGNING_ALLOWED=NO). For a real device see
-        # docs/DEVICE_DAY.md and Signing.xcconfig.
+        # docs/DEVICE_DAY.md and Config/Signing.xcconfig.
         CODE_SIGN_STYLE: Automatic

@@ -70,7 +70,7 @@ static fake_layout layoutOf(const ac_value *v, int wideState) {
     long d[4] = { 1, 1, 1, 1 };
     for (int i = 0; i < v->rank; i++) d[4 - v->rank + i] = v->shape[i];
     fake_layout l = { (size_t)d[0], (size_t)d[1], (size_t)d[2], (size_t)d[3], strcmp(v->dtype, "fp32") ? 2 : 4, 0, 0, 0 };
-    size_t a = gFake.report == FAKE_REPORT_NONE ? 64 : 128;
+    size_t a = gFake.report == FAKE_REPORT_NONE || gFake.report == FAKE_REPORT_OTHER_KEYS ? 64 : 128;
     l.row = (l.w * l.elem + a - 1) / a * a;
     if (wideState && !strncmp(v->name, "next_", 5)) l.row += a;     // the state comes out with other strides
     l.plane = l.row * l.h;
@@ -130,6 +130,10 @@ static void transfer(const fake_layout *l, IOSurfaceRef s, float *values, int wr
     if (![NSFileManager.defaultManager fileExistsAtPath:path]) { *error = fakeError(@"model.mil is not in the temporary directory"); return NO; }
     if (self.desc.weights && self.desc.weightsOffset != gFake.need_weights_offset) { *error = fakeError(@"bad weights offset"); return NO; }
     if (![self parse:error]) return NO;
+    for (int i = 0; gFake.need_rank4 && i < ac_mil_num_params(mil) + ac_mil_num_outputs(mil); i++) {
+        const ac_value *v = i < ac_mil_num_params(mil) ? ac_mil_param(mil, i) : ac_mil_output(mil, i - ac_mil_num_params(mil));
+        if (v->rank != 4) { *error = fakeError(@"InvalidMILProgram: ports must have four dimensions"); return NO; }
+    }
     char list[128];
     strcpy(list, gFake.reject_ops);
     for (char *op = strtok(list, " "); op; op = strtok(NULL, " "))
@@ -178,6 +182,10 @@ static void transfer(const fake_layout *l, IOSurfaceRef s, float *values, int wr
             fake_layout l = layoutOf(v, gFake.report == FAKE_REPORT_STATE_STRIDE);
             size_t c = l.c, h = l.h;
             if (gFake.report == FAKE_REPORT_PERMUTED && l.c > 1 && l.w > 1) { c = l.w; h = l.h; l.w = l.c; }
+            if (gFake.report == FAKE_REPORT_OTHER_KEYS) {
+                [list addObject:@{ @"Symbol" : [NSString stringWithUTF8String:v->name], @"C" : @(l.c), @"H" : @(l.h), @"W" : @(l.w) }];
+                continue;
+            }
             [list addObject:@{ @"Symbol" : [NSString stringWithUTF8String:v->name], @"Batches" : @(l.n), @"Channels" : @(c), @"Height" : @(h),
                                @"Width" : @(l.w), @"BatchStride" : @(l.batch), @"PlaneStride" : @(l.plane), @"RowStride" : @(l.row),
                                @"Type" : @"Float16" }];
