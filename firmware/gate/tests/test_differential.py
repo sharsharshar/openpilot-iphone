@@ -4,10 +4,11 @@
 Three runs side by side on the same traffic and clock:
   gate    gate.c
   panda   upstream safety library + panda's mode, heartbeat and tick rules
-  spec    panda, plus exactly the gate's extra rules (stale link, e-stop, faults), stated independently of gate.c
+  spec    panda, plus exactly the gate's extra rules (stale link, e-stop, faults, releases), stated independently of gate.c
 
-identity: fresh heartbeat throughout. gate == panda on every decision.
-strict:   heartbeat gaps, e-stop, stalls, relay faults, bad frames. gate == spec, and controls in gate imply controls in panda.
+identity: fresh heartbeat throughout, release rules built out. gate == panda on every decision.
+strict:   heartbeat gaps, e-stop, stalls, relay faults, bad frames, silent buses, failing sends, a silent host, hardware that
+          cannot intercept, joined wires. gate == spec, and controls in gate imply controls in panda.
 """
 import collections
 import random
@@ -24,13 +25,15 @@ from opendbc.safety.tests.libsafety import libsafety_py
 libsafety_py.ffi.cdef("extern bool ignition_can;")
 
 GATE_LIB = None
+IDENTITY_LIB = None
 REF_LIB = None
 TOTALS = collections.Counter()
 
 
 def setUpModule():
-  global GATE_LIB, REF_LIB
+  global GATE_LIB, IDENTITY_LIB, REF_LIB
   GATE_LIB = c.build(car_tx=True)
+  IDENTITY_LIB = c.build(car_tx=True, defines=c.NO_RELEASE)
   # upstream's own tree, not vendor/, release build (no ALLOW_DEBUG), the gate's host flags
   REF_LIB = c.BUILD / "libsafety_reference.so"
   flags = [f for f in c.host_flags() if f not in ("-Werror", "-Wstrict-prototypes")]
@@ -39,7 +42,10 @@ def setUpModule():
 
 
 class Panda:
-  def __init__(self):
+  def __init__(self, restart_count=True):
+    self.restart_count = restart_count   # panda restarts the heartbeat count on a car mode, the gate does not
+    self.relay = False
+    self.reason = c.REL_NONE
     fd, path = tempfile.mkstemp(suffix=".so", dir=c.BUILD)
     os.close(fd)
     shutil.copyfile(REF_LIB, path)
@@ -54,19 +60,23 @@ class Panda:
   def at(self, t):
     self.lib.set_timer(t & 0xFFFFFFFF)
 
-  def set_mode(self, mode, param):
+  def set_mode(self, mode, param, reason=c.REL_HOST):
     self.lib.set_safety_hooks(mode, param)
     self.mode = mode
-    if mode not in (c.SILENT, c.NOOUTPUT, c.ELM327, c.ALLOUTPUT):
+    car = mode not in (c.SILENT, c.NOOUTPUT, c.ELM327, c.ALLOUTPUT)
+    if self.relay and not car:
+      self.reason = reason
+    self.relay = car
+    if car and self.restart_count:
       self.counter = 0
 
   def heartbeat(self, engaged):
     self.counter = 0
     self.lib.safety_heartbeat(engaged)
 
-  def forced_silent(self):
+  def forced_silent(self, reason):
     self.lib.safety_heartbeat(False)
-    self.set_mode(c.SILENT, 0)
+    self.set_mode(c.SILENT, 0, reason)
 
   def tick(self, t):
     self.at(t)
@@ -79,7 +89,7 @@ class Panda:
     if self.counter >= (5 if started else 2):
       self.lib.safety_heartbeat(False)
       if self.mode != c.SILENT:
-        self.set_mode(c.SILENT, 0)
+        self.set_mode(c.SILENT, 0, c.REL_HEARTBEAT)
     if self.lib.ignition_can_cnt > 2:
       self.lib.ignition_can = False
     self.lib.ignition_can_cnt += 1
@@ -112,8 +122,14 @@ class Run:
     self.rng = random.Random(f"{car_cls.name}/{seed}/{strict}")
     self.car = car_cls()
     self.step_size = {"toyota": 15, "honda_nidec": 500, "hyundai_canfd": 2, "tesla": 0.25, "vw_mqb": 4}[car_cls.name]
-    self.g = c.Gate(GATE_LIB, start_us=c.SEC * (100 + seed))
-    self.panda, self.spec = Panda(), Panda()
+    self.g = c.Gate(GATE_LIB if strict else IDENTITY_LIB, start_us=c.SEC * (100 + seed))
+    self.panda, self.spec = Panda(), Panda(restart_count=False)
+    # what the release rules look at, while the relay intercepts
+    self.rx_at, self.host_at, self.fail_run = [0, 0], 0, [0, 0, 0]
+    self.quiet_until = {0: 0, 2: 0}   # nothing arrives on that bus
+    self.host_off_until = 0
+    self.cannot_until = 0
+    self.fail_mask, self.fail_until = 0, 0
     for p in (self.panda, self.spec):
       p.next_1hz = self.g.t
     self.s = cars.new_state()
@@ -131,10 +147,26 @@ class Run:
     self.tick()
     self.alternative_experience([0, 8, 16, 24][seed % 4])   # openpilot's ALTERNATIVE_EXPERIENCE bits
     self.ignition(True)
+    self.heartbeat(False)
     self.set_mode()
 
   # ***** events *****
+  def release_rules(self):
+    if not (self.strict and self.spec.relay):
+      return
+    t = self.g.t
+    if t - self.rx_at[0] >= c.BUS_QUIET_US or t - self.rx_at[1] >= c.BUS_QUIET_US:
+      self.release(c.REL_BUS_QUIET)
+    elif t - self.host_at >= c.HOST_QUIET_US:
+      self.release(c.REL_HOST_QUIET)
+
+  def release(self, reason):
+    self.spec.forced_silent(reason)
+    self.diverged = True
+    self.stats[f"released, reason {reason}"] += 1
+
   def stale_rule(self):
+    self.release_rules()
     if self.last_heartbeat is None or self.g.t - self.last_heartbeat >= c.STALE_US:
       if self.spec.controls:
         self.spec.lib.set_controls_allowed(False)
@@ -151,6 +183,8 @@ class Run:
     self.was_engaged = st.controls_allowed
     self.test.assertEqual(st.controls_allowed, ref.controls, f"controls_allowed {ctx}")
     self.test.assertEqual(st.mode, ref.mode, f"mode {ctx}")
+    self.test.assertEqual(st.release_reason, ref.reason, f"release reason {ctx}")
+    self.test.assertEqual(st.relay_intercept, ref.relay, f"relay {ctx}")
     if st.controls_allowed:
       self.test.assertTrue(self.panda.controls, f"gate engaged, panda not: {ctx}")
     else:
@@ -170,7 +204,19 @@ class Run:
     if self.estop:
       self.test.assertEqual(err, c.ERR_ESTOP)
       return
+    if self.cannot_until:             # the platform answers no until platform_trouble says otherwise
+      self.test.assertEqual(err, c.ERR_HARDWARE)
+      self.release(c.REL_HARDWARE)
+      return
+    if self.strict and (self.last_heartbeat is None or self.g.t - self.last_heartbeat >= c.STALE_US):
+      self.test.assertEqual(err, c.ERR_HEARTBEAT)
+      self.release(c.REL_HEARTBEAT)
+      self.stats["refused without heartbeat"] += 1
+      return
     self.test.assertEqual(err, c.OK)
+    if not self.spec.relay:
+      self.rx_at, self.host_at, self.fail_run = [self.g.t, self.g.t], self.g.t, [0, 0, 0]
+      self.closed_at = self.g.t
     for p in (self.panda, self.spec):
       p.at(self.g.t)
       p.set_mode(self.car.mode, self.car.param)
@@ -191,6 +237,8 @@ class Run:
   def tick(self):
     self.stale_rule()
     self.g.tick()
+    if self.spec.relay and self.cannot_until:
+      self.release(c.REL_HARDWARE)
     if self.panda.next_1hz is not None:
       self.panda.tick(self.g.t)
       self.spec.tick(self.g.t)
@@ -200,7 +248,7 @@ class Run:
 
   def heartbeat(self, engaged):
     self.stale_rule()                       # a gap that ends now still counts
-    self.g.lib.gate_heartbeat(engaged)
+    self.g.hb(engaged)
     for p in (self.panda, self.spec):
       p.at(self.g.t)
       p.heartbeat(engaged)
@@ -208,12 +256,25 @@ class Run:
     self.check(f"heartbeat {engaged}")
 
   def rx(self, msg):
+    bus = msg[0].bus
+    if self.g.t < self.quiet_until.get(bus, 0):
+      return
     self.stale_rule()
+    if bus != 1:
+      self.rx_at[bus // 2] = self.g.t
     self.g.sent()
     self.g.rx(msg)
     out = self.g.sent()
     panda_dst = self.panda.rx(msg, self.g.t)
     spec_dst = self.spec.rx(msg, self.g.t)
+    if spec_dst is not None and (self.fail_mask >> spec_dst) & 1:
+      self.fail_run[spec_dst] += 1
+      self.stats["forwards failed"] += 1
+      if self.spec.relay and self.fail_run[spec_dst] >= c.FWD_FAIL_MAX:
+        self.release(c.REL_FWD_FAIL)
+      spec_dst = panda_dst = None
+    elif spec_dst is not None:
+      self.fail_run[spec_dst] = 0
     self.stale_rule()
     dst = out[0][1] if out else None
     self.test.assertEqual(dst, spec_dst if self.strict else panda_dst, f"forwarding {hex(msg[0].addr)} bus {msg[0].bus}")
@@ -230,12 +291,17 @@ class Run:
     self.stale_rule()
     self.g.sent()
     code = self.g.tx(msg)
-    self.test.assertIn(code, (c.SENT, c.BLOCKED, c.TX_SILENT))
+    self.test.assertIn(code, (c.SENT, c.BLOCKED, c.TX_SILENT, c.QUEUE_FULL))
     sent = code == c.SENT
     panda_ok = self.panda.tx(msg, self.g.t)
     spec_ok = self.spec.tx(msg, self.g.t)
+    if code == c.QUEUE_FULL:          # the safety code passed it, the platform could not queue it
+      self.test.assertTrue(spec_ok and (self.fail_mask >> msg[0].bus) & 1)
+      spec_ok = panda_ok = False
     self.test.assertEqual(sent, spec_ok if self.strict else panda_ok,
                           f"tx {hex(msg[0].addr)} {self.car.name} seed={self.seed} strict={self.strict} recent={list(self.log)}")
+    if sent:
+      self.host_at = self.g.t
     self.test.assertEqual(len(self.g.sent()), int(sent))
     nonzero = any(msg[0].data[0:8])
     self.stats["tx allowed" if sent else "tx blocked"] += 1
@@ -326,8 +392,10 @@ class Run:
       return
     if r.random() < 0.0015:
       self.estop = True
+      self.stale_rule()
       self.g.lib.gate_set_estop(True)
-      self.spec.forced_silent()
+      self.spec.forced_silent(c.REL_ESTOP)
+      self.last_heartbeat = None
       self.diverged = True
       self.stats["e-stops"] += 1
       self.check("estop")
@@ -345,8 +413,8 @@ class Run:
     if k > 1500 and r.random() < 0.0008:
       if r.random() < 0.5:
         self.g.advance(c.LATE_US + 1 + r.randrange(c.SEC))
+        self.spec.forced_silent(c.REL_FAULT)
         self.stale_rule()
-        self.spec.forced_silent()
         self.faulted = True
         self.stats["late ticks"] += 1
         self.g.tick()
@@ -359,15 +427,64 @@ class Run:
         relay = [(a, b) for a, b, _, chk in self.spec.whitelist() if chk and b == 0]
         if relay and self.spec.lib.safety_a.state.safety_mode_cnt > 1:
           msg = libsafety_py.make_CANPacket(relay[0][0], 0, bytes(8))
+          self.stale_rule()
           self.g.sent()
           self.g.rx(msg)
           self.test.assertEqual(self.g.sent(), [])
           self.panda.rx(msg, self.g.t)
-          self.spec.forced_silent()
+          self.spec.forced_silent(c.REL_FAULT)
           self.faulted = True
           self.diverged = True
           self.stats["relay faults"] += 1
           self.check("relay fault")
+
+  def platform_trouble(self, k):
+    r, t = self.rng, self.g.t
+    lib = self.g.lib
+    if self.fail_mask and t >= self.fail_until:
+      self.fail_mask = 0
+      lib.th_set_fail_mask(0)
+    if self.cannot_until and t >= self.cannot_until:
+      self.cannot_until = 0
+      lib.th_set_intercept(1)
+    if self.faulted:
+      return
+    if r.random() < 0.002:
+      self.quiet_until[r.choice([0, 2])] = t + r.choice([300_000, 700_000])
+    if r.random() < 0.006:
+      self.host_off_until = t + r.choice([600_000, 1_500_000, 3_000_000])
+    if r.random() < 0.003:
+      self.fail_mask, self.fail_until = r.choice([1, 4]), t + r.choice([60_000, 600_000])
+      lib.th_set_fail_mask(self.fail_mask)
+    if r.random() < 0.0015:
+      self.cannot_until = t + 200_000
+      lib.th_set_intercept(0)
+    # both sides busy: the car's other traffic and the camera's
+    for bus in (0, 2):
+      self.rx(libsafety_py.make_CANPacket(0x6A0 + bus, bus, k.to_bytes(4, "little") + bytes([bus, 0, 0, 0])))
+    if k > 1000 and self.spec.relay and r.random() < 0.001 and t >= max(self.quiet_until[0], self.quiet_until[2]) and not self.fail_mask:
+      self.joined_wires(k)
+
+  def joined_wires(self, k):
+    self.stale_rule()
+    if not self.spec.relay or self.g.t - self.closed_at < c.GRACE_US:
+      return
+    for i in range(c.ECHO_COUNT):
+      data = k.to_bytes(4, "little") + bytes([i, 0x5A])
+      for bus in (0, 2):
+        msg = libsafety_py.make_CANPacket(0x6B0 + i % 3, bus, data)
+        if i == c.ECHO_COUNT - 1 and bus == 2:
+          self.g.sent()
+          self.g.rx(msg)
+          self.test.assertEqual(self.g.sent(), [])
+          self.panda.rx(msg, self.g.t)
+          self.spec.rx(msg, self.g.t)
+          self.spec.forced_silent(c.REL_FAULT)
+          self.faulted = self.diverged = True
+          self.stats["joined wires"] += 1
+          self.check("joined")
+        else:
+          self.rx(msg)
 
   def go(self, steps):
     for k in range(steps):
@@ -375,6 +492,7 @@ class Run:
       self.tick()
       if self.strict:
         self.faults_and_gaps(k)
+        self.platform_trouble(k)
       if k % 3 == 0 and self.g.t >= self.heartbeat_off_until:
         if self.rng.random() < 0.0015:
           self.refuse_until = self.g.t + self.rng.choice([1, 4, 6]) * c.SEC
@@ -399,7 +517,8 @@ class Run:
           self.rx(msg)
       if k % 4 == 1:
         self.passthrough()
-      self.command()
+      if self.g.t >= self.host_off_until:
+        self.command()
       if self.rng.random() < 0.08:
         self.raw()
       # a car that dropped out of the mode (heartbeat timeout) is brought back, as the host would
@@ -426,8 +545,10 @@ class TestDifferential(unittest.TestCase):
     self.assertGreater(total["checks with controls"], 1000)
     self.assertGreater(total["forwarded"], 100)
     if strict:
-      for key in ("stale drops", "e-stops", "blocked where panda would allow"):
+      for key in ("stale drops", "e-stops", "blocked where panda would allow", "forwards failed", "refused without heartbeat"):
         self.assertGreater(total[key], 0, key)
+      for reason in (c.REL_HEARTBEAT, c.REL_HARDWARE, c.REL_BUS_QUIET, c.REL_FWD_FAIL, c.REL_HOST_QUIET):
+        self.assertGreater(total[f"released, reason {reason}"], 0, f"reason {reason}")
 
 
 def _add(car_cls):

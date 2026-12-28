@@ -11,6 +11,11 @@ endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(opl_bridge)
 
+if(CONFIG_IDF_TARGET_ESP32C5)
+  message(WARNING "ESP32-C5: its listen-only mode may not be silent on a bus with more than two nodes (IDF-13059). "
+                  "Do not connect this board to a car before a bench test with three nodes (README.md).")
+endif()
+
 if(CONFIG_OPL_CAR_TX_ENABLED)
   idf_component_get_property(gate_lib gate COMPONENT_LIB)
   target_compile_definitions(${gate_lib} PRIVATE GATE_CAR_TX_ENABLED=1)

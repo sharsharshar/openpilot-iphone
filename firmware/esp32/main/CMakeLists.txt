@@ -9,7 +9,8 @@ else()
 endif()
 
 idf_component_register(SRCS ${srcs} INCLUDE_DIRS "." "../../sim"
-  REQUIRES node gate esp_driver_gpio esp_driver_ledc esp_driver_twai esp_driver_uart esp_wifi esp_netif esp_event esp_eth
+  # driver: only for its Kconfig, which holds the TWAI errata workarounds (can_bus.c checks the listen-only one)
+  REQUIRES node gate driver esp_driver_gpio esp_driver_ledc esp_driver_twai esp_driver_uart esp_wifi esp_netif esp_event esp_eth
            nvs_flash esp_timer bootloader_support hal soc esp_hw_support esp_system lwip)
 # ESP-IDF turns some warnings back into non-errors (-Wno-error=...), so those are named again here.
 target_compile_options(${COMPONENT_LIB} PRIVATE -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter

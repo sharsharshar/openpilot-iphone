@@ -60,19 +60,16 @@ static void h_datagram(void *ctx, const uint8_t *buf, size_t len) {
 }
 static void h_model(void *ctx, const opl_model_cmd_t *cmd) { demo_model_cmd(cmd); }
 
+static bool h_can_intercept(void *ctx) { return can_can_intercept(); }
+
 static void h_set_relay(void *ctx, bool intercept) {
-  // Without both sides of the harness, opening it would only cut the camera off from the car.
-  if (intercept && !can_can_intercept()) {
-    ESP_EARLY_LOGE(TAG, "relay refused: this board does not have CAN bus 0 and bus 2");
-    intercept = false;
-  }
 #if CONFIG_OPL_CAN_SIMULATED
   can_sim_relay(intercept);
 #endif
   io_relay_set(intercept);
 }
 
-static const node_hal_t HAL = {.gate = {h_now, h_can_send, h_set_relay, h_set_silent},
+static const node_hal_t HAL = {.gate = {h_now, h_can_send, h_set_relay, h_set_silent, h_can_intercept},
                                .now64_us = h_now64,
                                .random32 = h_random,
                                .send_datagram = h_datagram,
@@ -106,7 +103,10 @@ static void gate_task(void *arg) {
     const int64_t t0 = esp_timer_get_time();
     gate_set_ignition_line(io_ignition());
     gate_set_estop(io_estop_pressed());
-    if (can_service()) (void)gate_set_mode(0, 0);  // bus-off: back to stock until the phone sets a mode again
+    if (can_service()) {  // a controller is on hold: back to stock until the phone sets a mode again
+      gate_tick();        // releases for that reason if the relay was intercepting
+      (void)gate_set_mode(0, 0);
+    }
     gate_frame_t f;
     for (int i = 0; i < CAN_PER_PASS && can_receive(&f); i++) node_on_can_rx(node, &f);
     for (int i = 0; i < DATAGRAMS_PER_PASS && net_receive(&packet); i++) {
@@ -116,6 +116,13 @@ static void gate_task(void *arg) {
         have_peer = true;
       }
     }
+    if (net_receive_hello(&packet) && node_on_datagram(node, packet.data, packet.len)) {
+      peer = packet.peer;
+      have_peer = true;
+    }
+    node_info_t info;
+    node_get_info(node, &info);
+    net_set_peer(&peer, have_peer ? info.session : 0);  // before node_poll sends the WELCOME
     node_poll(node);
     io_wdt_feed();  // only here: a tick has completed
 
@@ -147,14 +154,15 @@ static void status_task(void *arg) {
 #endif
     if (xQueuePeek(snapshot_queue, &s, 0) != pdTRUE) continue;
     const bool changed = s.gate.mode != last.mode || s.gate.controls_allowed != last.controls_allowed ||
-                         s.gate.relay_intercept != last.relay_intercept || s.gate.faults != last.faults || s.gate.estop != last.estop;
+                         s.gate.relay_intercept != last.relay_intercept || s.gate.faults != last.faults || s.gate.estop != last.estop ||
+                         s.gate.release_reason != last.release_reason;
     if (!changed && ++ticks < 50) continue;
     ticks = 0;
     last = s.gate;
-    ESP_LOGI(TAG, "mode=%u controls=%d relay=%d estop=%d faults=%" PRIu32 " session=%d tx_sent=%" PRIu32 " tx_blocked=%" PRIu32
+    ESP_LOGI(TAG, "mode=%u controls=%d relay=%d estop=%d release=%u fwd_failed=%" PRIu32 " faults=%" PRIu32 " session=%d tx_sent=%" PRIu32 " tx_blocked=%" PRIu32
                   " can rx=%" PRIu32 " drop=%" PRIu32 " err=%" PRIu32 " off=%" PRIu32 " fd_refused=%" PRIu32
                   " net_drop=%" PRIu32 " worst_pass_us=%" PRIu32 " stack_free=%" PRIu32,
-             s.gate.mode, s.gate.controls_allowed, s.gate.relay_intercept, s.gate.estop, s.gate.faults, s.node.session != 0,
+             s.gate.mode, s.gate.controls_allowed, s.gate.relay_intercept, s.gate.estop, s.gate.release_reason, s.gate.fwd_failed, s.gate.faults, s.node.session != 0,
              s.gate.tx_sent, s.gate.tx_blocked, s.can.rx, s.can.rx_dropped, s.can.bus_errors, s.can.bus_off, s.can.tx_refused_fd,
              net_drops(), s.worst_pass_us, s.stack_free);
   }

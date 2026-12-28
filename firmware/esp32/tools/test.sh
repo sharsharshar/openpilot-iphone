@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every firmware check that needs no hardware. Export ESP-IDF 5.5.1 first (qemu-system-xtensa on the path too).
 # Usage: test.sh SCRATCH_DIR [PY=<python of firmware/sim> OPENDBC=<pinned clone>]   (the last two add the phone end to end run)
-# Fetches esp_tinyusb from the ESP component registry. Builds run one after another. Linux; macOS is not tested.
+# First the platform host test (tests/, no ESP-IDF). Fetches esp_tinyusb from the ESP component registry. Builds run one after another. Linux; macOS is not tested.
 set -euo pipefail
 S=$(mkdir -p "$1" && cd "$1" && pwd)
 shift
@@ -14,6 +14,10 @@ printf 'CONFIG_OPL_KEY_FILE="%s"\nCONFIG_OPL_WIFI_PASS_FILE="%s"\n' "$S/test.key
 echo CONFIG_OPL_CAR_TX_ENABLED=y > "$S/sdk.tx"
 printf 'CONFIG_OPL_CAR_TX_ENABLED=y\nCONFIG_OPL_KEY_FILE="%s"\n' "$S/missing.key" > "$S/sdk.nokey"
 echo CONFIG_OPL_TRANSPORT_USB_NCM=y > "$S/sdk.ncm"
+echo CONFIG_TWAI_ERRATA_FIX_LISTEN_ONLY_DOM=n > "$S/sdk.noerrata"
+
+tests/run_tests.sh BUILD="$S/platform"
+python3 tests/mutate.py "$S/platform-mutants"
 
 build() {  # name target defaults...
   local name=$1
@@ -33,6 +37,7 @@ build esp32s3-wifi-tx    esp32s3 "$S/sdk.keys" "$S/sdk.tx"
 build esp32s3-ncm-tx     esp32s3 "$S/sdk.keys" "$S/sdk.ncm" "$S/sdk.tx"
 build esp32s2-wifi-tx    esp32s2 "$S/sdk.keys" "$S/sdk.tx"
 build esp32c5-wifi-tx    esp32c5 "$S/sdk.keys" "$S/sdk.tx"
+build esp32c3-wifi-tx    esp32c3 "$S/sdk.keys" "$S/sdk.tx"
 build esp32c6-wifi-tx    esp32c6 "$S/sdk.keys" "$S/sdk.tx"
 build esp32p4-ncm-tx     esp32p4 "$S/sdk.keys" "$S/sdk.tx"
 
@@ -41,6 +46,26 @@ if tools/build.sh "$S/nokey" esp32 "$S/sdk.nokey" > "$S/nokey.log" 2>&1 || ! gre
   exit 1
 fi
 echo "car transmit without a key: refused"
+
+# Listen-only erratum: the option is in sdkconfig.h, and twai_hal_start in the linked image uses the constant 128 (the REC value).
+errata() {  # build tool-prefix
+  grep -q "^#define CONFIG_TWAI_ERRATA_FIX_LISTEN_ONLY_DOM 1" "$S/$1/config/sdkconfig.h" || { echo "FAILED: erratum option off in $1"; exit 1; }
+  "$2-objdump" -d --no-show-raw-insn --disassemble=twai_hal_start "$S/$1/opl_bridge.elf" > "$S/$1.hal.s"
+  grep -E "(movi[[:space:]]+a[0-9]+, *|ori[[:space:]]+a[0-9]+,a[0-9]+,)128$" "$S/$1.hal.s" > /dev/null || { echo "FAILED: workaround not in the code of $1"; exit 1; }
+  echo "listen-only erratum workaround compiled into $1"
+}
+errata esp32-wifi-tx   xtensa-esp32-elf
+errata esp32s2-wifi-tx xtensa-esp32s2-elf
+errata esp32s3-wifi-tx xtensa-esp32s3-elf
+errata esp32c3-wifi-tx riscv32-esp-elf
+if tools/build.sh "$S/noerrata" esp32 "$S/sdk.keys" "$S/sdk.noerrata" > "$S/noerrata.log" 2>&1 ||
+   ! grep -q "CONFIG_TWAI_ERRATA_FIX_LISTEN_ONLY_DOM is missing" "$S/noerrata.log"; then
+  echo "FAILED: a build without the listen-only workaround must stop with its message"
+  exit 1
+fi
+echo "build without the listen-only workaround: refused"
+grep -q "IDF-13059" "$S/esp32c5-wifi-tx.log" || { echo "FAILED: the C5 build did not warn"; exit 1; }
+echo "C5 build: warns about listen-only"
 
 host/build.sh "$S/native_tx" 1
 host/build.sh "$S/native_locked" 0

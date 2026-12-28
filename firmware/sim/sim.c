@@ -49,7 +49,8 @@ static struct {
   uint32_t net_in, net_out, net_lost, net_full;
   uint64_t rng;
   // board
-  bool relay, silent, relay_stuck, from_car;
+  bool relay, silent, relay_stuck, from_car, cannot_intercept, send_fails;
+  bool dead[3];           // bus 0 or 2: nothing is received there any more
   uint64_t down_until, hang_until;
   can_queue_t tx;  // what the bridge put on its CAN controllers
   uint32_t tx_phone, tx_fwd;
@@ -173,7 +174,7 @@ static uint32_t h_random(void *ctx) {
 
 static bool h_can_send(void *ctx, const gate_frame_t *f) {
   (void)ctx;
-  if (sim.silent) return false;
+  if (sim.silent || sim.send_fails) return false;
   if (sim.tx.head - sim.tx.tail >= CAN_SLOTS) {
     sim.tx.dropped++;
     return false;
@@ -218,7 +219,12 @@ static void h_model_cmd(void *ctx, const opl_model_cmd_t *cmd) {
   sim.model_cmds++;
 }
 
-static const node_hal_t HAL = {.gate = {h_now, h_can_send, h_set_relay, h_set_silent},
+static bool h_can_intercept(void *ctx) {
+  (void)ctx;
+  return !sim.cannot_intercept;
+}
+
+static const node_hal_t HAL = {.gate = {h_now, h_can_send, h_set_relay, h_set_silent, h_can_intercept},
                                .now64_us = h_now64,
                                .random32 = h_random,
                                .send_datagram = h_send_datagram,
@@ -253,6 +259,7 @@ static void check_state(void) {
   CHANGED(estop, "estop");
   CHANGED(link_stale, "stale");
   CHANGED(heartbeat_lost, "heartbeat_lost");
+  CHANGED(release_reason, "reason");
 #undef CHANGED
   if (i.session != shown.session || i.takeovers != shown.takeovers) event("session %08x takeovers %u", i.session, i.takeovers);
   shown.s = s;
@@ -263,6 +270,7 @@ static void check_state(void) {
 
 // ---- virtual CAN ----
 static void to_bridge(gate_frame_t f, uint8_t bus) {
+  if (sim.dead[bus]) return;
   f.bus = bus;
   sim.from_car = true;
   node_on_can_rx(node, &f);
@@ -285,10 +293,16 @@ static void from_wire(void *ctx, const gate_frame_t *f, bool from_camera) {
 }
 
 static void drain_tx(void) {
-  while (sim.tx.tail != sim.tx.head) {
+  // only what is queued now: with joined wires every frame sent comes back and is forwarded again
+  for (uint32_t n = sim.tx.head - sim.tx.tail; n != 0 && sim.tx.tail != sim.tx.head; n--) {
     const gate_frame_t f = sim.tx.q[sim.tx.tail++ % CAN_SLOTS];
     // bus 0 reaches the car. With the relay released the two sides are joined.
     if (f.bus == 0 || (f.bus == 2 && !sim.relay)) car_on_frame(&sim.car, mono_us(), &f);
+    // and the other controller on the same pair of wires hears it (a controller does not hear itself)
+    if (!sim.relay && (f.bus == 0 || f.bus == 2) && mono_us() >= sim.down_until && mono_us() >= sim.hang_until) {
+      to_bridge(f, (uint8_t)(2 - f.bus));
+      check_state();
+    }
   }
 }
 
@@ -325,6 +339,8 @@ static void print_stats(void) {
   P("faults", s.faults);
   P("estop", s.estop);
   P("heartbeat_lost", s.heartbeat_lost);
+  P("release_reason", s.release_reason);
+  P("fwd_failed", s.fwd_failed);
   P("rx_checks_invalid", s.rx_checks_invalid);
   P("gate_tx_sent", s.tx_sent);
   P("gate_tx_blocked", s.tx_blocked);
@@ -374,6 +390,10 @@ static void command(char *line) {
   else if (!strcmp(name, "cut")) sim.cut_until = now + (uint64_t)(v * 1000);
   else if (!strcmp(name, "hang")) sim.hang_until = now + (uint64_t)(v * 1000);
   else if (!strcmp(name, "reboot")) reset_board((uint64_t)v);
+  else if (!strcmp(name, "cannot")) sim.cannot_intercept = v != 0;
+  else if (!strcmp(name, "sendfail")) sim.send_fails = v != 0;
+  else if (!strcmp(name, "dead0")) sim.dead[0] = v != 0;
+  else if (!strcmp(name, "dead2")) sim.dead[2] = v != 0;
   else if (!strcmp(name, "relaystuck")) {
     sim.relay_stuck = v != 0;
     if (sim.relay_stuck) set_relay_line(false);

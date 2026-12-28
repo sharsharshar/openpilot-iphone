@@ -8,6 +8,8 @@
 #include "node.h"
 #include "opl_client.h"
 
+void node_test_set_tx_seq(node_t *n, uint32_t seq);  // peek.c
+
 #define FORD 6
 #define MS 1000ULL
 
@@ -16,12 +18,11 @@ static int checks, failures;
 
 static uint8_t key[32], other_key[32];
 static uint64_t now;
-static bool relay, silent;
-static uint32_t can_sent, randoms, model_cmds;
-static gate_frame_t last_tx;
+static bool relay, silent, queue_full, intercept;
+static uint32_t can_sent, randoms, model_cmds, random_value;
 static node_t *node;
 static car_t car;
-static bool car_runs;
+static bool car_runs, host_sends, from_car;
 
 typedef struct { size_t len; uint8_t data[OPL_MAX_DATAGRAM]; } datagram_t;
 #define OUT_SLOTS 256
@@ -30,12 +31,15 @@ static uint32_t n_out;
 
 static uint32_t h_now(void *c) { (void)c; return (uint32_t)now; }
 static uint64_t h_now64(void *c) { (void)c; return now; }
-static uint32_t h_random(void *c) { (void)c; return 0x1000u + 7u * ++randoms; }
+static uint32_t h_random(void *c) { (void)c; return random_value ? random_value : 0x1000u + 7u * ++randoms; }
 static bool h_send(void *c, const gate_frame_t *f) {
   (void)c;
-  if (f->bus == 0 && (f->addr == CAR_ADDR_STEER || f->addr == CAR_ADDR_ACC)) { can_sent++; last_tx = *f; }
+  if (queue_full) return false;
+  // the host's commands, not the camera's forwarded ones
+  if (!from_car && f->bus == 0 && (f->addr == CAR_ADDR_STEER || f->addr == CAR_ADDR_ACC)) can_sent++;
   return true;
 }
+static bool h_intercept(void *c) { (void)c; return intercept; }
 static void h_relay(void *c, bool on) { (void)c; relay = on; }
 static void h_silent(void *c, bool on) { (void)c; silent = on; }
 static void h_datagram(void *c, const uint8_t *buf, size_t len) {
@@ -45,7 +49,7 @@ static void h_datagram(void *c, const uint8_t *buf, size_t len) {
   memcpy(d->data, buf, len);
 }
 static void h_model(void *c, const opl_model_cmd_t *m) { (void)c; (void)m; model_cmds++; }
-static const node_hal_t HAL = {{h_now, h_send, h_relay, h_silent}, h_now64, h_random, h_datagram, h_model};
+static const node_hal_t HAL = {{h_now, h_send, h_relay, h_silent, h_intercept}, h_now64, h_random, h_datagram, h_model};
 
 // ---- the phone, by hand ----
 static uint32_t session, seq, nonce = 100;
@@ -64,7 +68,24 @@ static node_info_t info(void) {
 
 static void emit_car(void *ctx, const gate_frame_t *f, bool from_camera) {
   (void)ctx;
-  if (!from_camera) node_on_can_rx(node, f);
+  gate_frame_t g = *f;
+  from_car = true;
+  if (!relay || !from_camera) {
+    g.bus = 0;
+    node_on_can_rx(node, &g);
+  }
+  if (!relay || from_camera) {
+    g.bus = 2;
+    node_on_can_rx(node, &g);
+  }
+  from_car = false;
+}
+
+// Stands in for a phone that keeps sending car frames (the gate releases the relay without them): an inactive
+// Lane_Assist_Data1, straight to the gate so that no echo or counter of the link is touched.
+static void keep_sending(void) {
+  const gate_frame_t f = {.addr = 0x3CAU, .bus = 0, .len = 8};
+  if (host_sends && relay) (void)gate_can_tx(&f);
 }
 
 // Advance the clock, polling every 5 ms, with the car talking and, if beat >= 0, a heartbeat every 50 ms.
@@ -75,6 +96,7 @@ static void run(uint64_t us, int beat) {
   while (now < end) {
     now += 5 * MS;
     if (car_runs) car_step(&car, now, emit_car, NULL);
+    keep_sending();
     if (beat >= 0 && now >= next_beat) {
       heartbeat(beat);
       next_beat = now + 50 * MS;
@@ -142,7 +164,9 @@ static void set_safety(uint16_t mode, uint16_t alt) {
 
 static void start(void) {
   now = 10000000ULL;
-  relay = silent = false;
+  relay = silent = queue_full = from_car = false;
+  intercept = host_sends = true;
+  random_value = 0;
   can_sent = model_cmds = n_out = 0;
   car_init(&car, now);
   car_runs = true;
@@ -432,16 +456,20 @@ static void test_health_timing(void) {
 }
 
 static void test_timeouts_and_link_release(void) {
-  for (int option = 0; option < 2; option++) {
+  // 0: the whole phone dies. 1: the same with a link release time. 2: only the heartbeats stop, frames go on.
+  for (int option = 0; option < 3; option++) {
     start();
-    node_set_link_release_us(node, option ? 500 * MS : 0);
+    node_set_link_release_us(node, option == 1 ? 500 * MS : 0);
     engage();
+    host_sends = option == 2;
     const uint64_t at = now;
     while (status().controls_allowed && now - at < 8000 * MS) run(5 * MS, -1);
     CHECK(now - at >= 245 * MS && now - at <= 320 * MS);  // the gate's 300 ms from the last heartbeat
     while (relay && now - at < 8000 * MS) run(5 * MS, -1);
-    if (option) CHECK(now - at >= 440 * MS && now - at <= 520 * MS && info().link_releases == 1);
-    else CHECK(now - at >= 3900 * MS && now - at <= 5100 * MS && info().link_releases == 0);
+    if (option == 0) CHECK(now - at >= 950 * MS && now - at <= 1020 * MS && status().release_reason == GATE_REL_HOST_QUIET);
+    if (option == 1) CHECK(now - at >= 440 * MS && now - at <= 520 * MS && status().release_reason == GATE_REL_HOST);
+    if (option == 2) CHECK(now - at >= 3900 * MS && now - at <= 5100 * MS && status().release_reason == GATE_REL_HEARTBEAT);
+    CHECK(info().link_releases == (option == 1 ? 1u : 0u));
     CHECK(silent && status().mode == 0);
   }
   node_set_link_release_us(node, 0);
@@ -546,11 +574,295 @@ static void test_random(void) {
     if (memcmp(d.data, good.data, good.len) == 0 || memcmp(d.data, hello.data, hello.len) == 0) continue;
     now += 15;  // so that the rate limits let a few thousand of these reach the HMAC
     CHECK(!give(&d));
+    if (i % 1000 == 0) {
+      car_step(&car, now, emit_car, NULL);
+      keep_sending();
+    }
   }
   const gate_status_t is = status();
   CHECK(info().session == before.session && info().rx_accepted == before.rx_accepted && info().takeovers == 0);
   CHECK(is.mode == was.mode && relay);
   CHECK(info().rx_bad > before.rx_bad + 1000);
+}
+
+// Only an authentic HEARTBEAT keeps controls, and its engaged bit is passed on.
+static void test_only_heartbeats_keep_controls(void) {
+  static const uint8_t types[] = {OPL_PING, OPL_MODEL_CMD, OPL_CAN_TX, OPL_SET_SAFETY};
+  for (size_t k = 0; k < sizeof(types); k++) {
+    start();
+    engage();
+    heartbeat(1);
+    const uint64_t at = now;
+    while (now - at < 400 * MS) {
+      uint8_t p[OPL_MAX_PAYLOAD] = {0};
+      size_t len = 0;
+      const opl_model_cmd_t cmd = {1, 0.0f, 0.0f, 20.0f, 0, 1, 40};
+      const opl_set_safety_t v = {FORD, 0, 0};
+      const opl_can_frame_t f = ford_steer(false);
+      if (types[k] == OPL_MODEL_CMD) len = opl_pack_model_cmd(p, sizeof(p), &cmd);
+      if (types[k] == OPL_SET_SAFETY) len = opl_pack_set_safety(p, sizeof(p), &v);
+      if (types[k] == OPL_CAN_TX) CHECK(opl_can_append(p, sizeof(p), &len, &f));
+      CHECK(send_in_session(types[k], p, len, NULL));
+      run(50 * MS, -1);
+    }
+    CHECK(!status().controls_allowed);
+    // SET_SAFETY without a fresh heartbeat is refused, which releases the relay
+    CHECK(relay == (types[k] != OPL_SET_SAFETY));
+    if (types[k] == OPL_SET_SAFETY) CHECK(status().release_reason == GATE_REL_HEARTBEAT && status().mode == 0);
+  }
+
+  start();
+  engage();
+  run(3500 * MS, 0);  // "not engaged" in three 1 Hz passes ends controls, though the car still says cruise
+  CHECK(!status().controls_allowed && relay);
+
+  // a car mode before the first heartbeat is refused
+  start();
+  connect_phone(NULL);
+  run(100 * MS, -1);
+  set_safety(FORD, 0);
+  CHECK(status().mode == 0 && !relay);
+  run(100 * MS, 0);
+  set_safety(FORD, 0);
+  CHECK(status().mode == FORD && relay);
+}
+
+// Echo flags and bus say what the node handed to the gate, and a full queue is not reported as sent.
+static void test_can_tx_fields(void) {
+  start();
+  connect_phone(NULL);
+  run(100 * MS, 0);
+  set_safety(19, 0);  // NOOUTPUT: every frame is refused and echoed
+  car_runs = false;
+  opl_can_frame_t f;
+  memset(&f, 0, sizeof(f));
+  f.addr = 0x18DAF110;
+  f.extended = true;
+  f.bus = 2;
+  f.flags = OPL_CAN_FD;
+  f.len = 12;
+  const uint32_t before = n_out;
+  CHECK(send_can(&f, NULL));
+  run(10 * MS, 0);
+  int found = 0;
+  for (uint32_t i = before; i < n_out; i++) {
+    opl_msg_t m;
+    opl_can_iter_t it;
+    opl_can_frame_t g;
+    if (!decode_out(i, &m) || m.type != OPL_CAN_RX || !opl_can_begin(m.payload, m.len, &it)) continue;
+    while (opl_can_next(&it, &g)) {
+      found += g.addr == f.addr && g.extended && g.bus == 2 && g.len == 12 && g.flags == (OPL_CAN_FD | OPL_CAN_REJECTED);
+    }
+  }
+  CHECK(found == 1);
+
+  start();
+  engage();
+  queue_full = true;
+  const uint32_t mark = n_out;
+  const opl_can_frame_t steer = ford_steer(false);
+  CHECK(send_can(&steer, NULL));
+  run(10 * MS, 1);
+  queue_full = false;
+  CHECK(echo_since(mark) == -1 && info().tx_queue_full == 1);
+}
+
+static void test_hello_leftovers(void) {
+  // a new session never gets the number of the old one
+  start();
+  random_value = 77;
+  connect_phone(NULL);
+  CHECK(session == 77);
+  run(30 * MS, -1);
+  connect_phone(NULL);
+  CHECK(session != 77 && session != 0);
+
+  // CAN frames batched for the old session are not sent in the new one
+  start();
+  connect_phone(NULL);
+  run(100 * MS, -1);
+  const gate_frame_t marker = {.addr = 0x7A5, .bus = 0, .len = 8};
+  node_on_can_rx(node, &marker);
+  datagram_t d;
+  hello_datagram(&d, key, ++nonce, now);
+  CHECK(give(&d));
+  const uint32_t before = n_out;
+  // and nothing is batched before WELCOME has gone out, however much arrives
+  for (int i = 0; i < 200; i++) node_on_can_rx(node, &marker);
+  CHECK(n_out == before);
+  node_poll(node);
+  now += 10 * MS;
+  node_poll(node);
+  for (uint32_t i = before; i < n_out; i++) {
+    opl_msg_t m;
+    CHECK(opl_decode(out[i % OUT_SLOTS].data, out[i % OUT_SLOTS].len, key, &m) == OPL_OK && m.type != OPL_CAN_RX);
+  }
+
+  // the sequence number of the bridge never wraps: the session ends
+  start();
+  engage();
+  node_test_set_tx_seq(node, UINT32_MAX - 1);
+  run(200 * MS, -1);
+  CHECK(info().session == 0 && silent && !relay);
+}
+
+static void test_rate_and_session_checks(void) {
+  // junk for another session costs no tokens of this one
+  start();
+  engage();
+  datagram_t d;
+  uint8_t p[4];
+  opl_pack_heartbeat(p, sizeof(p), true);
+  make(&d, key, OPL_HEARTBEAT, session + 1, seq + 1, now, p, sizeof(p));
+  const uint32_t wrong = info().rx_bad_session;
+  for (int i = 0; i < 1000; i++) (void)give(&d);
+  CHECK(info().rx_bad_session - wrong == 1000 && info().rate_dropped == 0);
+  // junk in this session is limited
+  make(&d, other_key, OPL_HEARTBEAT, session, seq + 1, now, p, sizeof(p));
+  const uint32_t bad = info().rx_bad;
+  for (int i = 0; i < 1000; i++) (void)give(&d);
+  CHECK(info().rx_bad - bad <= 200 && info().rate_dropped >= 800);
+}
+
+static bool heartbeat_sent_at(uint64_t t, datagram_t *d) {
+  uint8_t p[4];
+  opl_pack_heartbeat(p, sizeof(p), true);
+  make(d, key, OPL_HEARTBEAT, session, ++seq, t, p, sizeof(p));
+  return give(d);
+}
+
+static void test_lateness(void) {
+  // a message 250 ms late is still accepted, and controls end 300 ms after it was sent, not after it arrived
+  start();
+  engage();
+  datagram_t d;
+  run(100 * MS, 1);
+  CHECK(heartbeat_sent_at(now - 250 * MS, &d));
+  uint64_t at = now;
+  while (status().controls_allowed && now - at < 1000 * MS) run(5 * MS, -1);
+  CHECK(now - at >= 45 * MS && now - at <= 60 * MS);
+
+  // the link release time runs from then too
+  start();
+  node_set_link_release_us(node, 500 * MS);
+  engage();
+  run(100 * MS, 1);
+  CHECK(heartbeat_sent_at(now - 250 * MS, &d));
+  at = now;
+  while (relay && now - at < 1000 * MS) run(5 * MS, -1);
+  CHECK(now - at >= 240 * MS && now - at <= 265 * MS && info().link_releases == 1);
+  node_set_link_release_us(node, 0);
+
+  // a late message does not move the sequence window
+  start();
+  engage();
+  const uint32_t first = seq + 1, late = seq + 50;
+  seq = late - 1;
+  CHECK(!heartbeat_sent_at(now - 600 * MS, &d));
+  seq = first - 1;
+  CHECK(heartbeat_sent_at(now, &d));
+
+  // one late message, then good ones, then another one second later: the session stays
+  start();
+  engage();
+  CHECK(!heartbeat_sent_at(now - 600 * MS, &d));
+  run(1200 * MS, 1);
+  CHECK(!heartbeat_sent_at(now - 600 * MS, &d));
+  CHECK(info().session == session && info().stale == 2);
+
+  // A delay that grows by 1 ms per second looks like clock drift, but only up to 100 ms in all. After that it counts, so
+  // controls end at most 400 ms after a heartbeat was sent (plus the delay the session never was without).
+  start();
+  engage();
+  uint64_t worst = 0;
+  uint32_t accepted = 0;
+  for (uint32_t i = 0; i < 20 * 600; i++) {  // 600 s of heartbeats, the delay growing to 600 ms
+    now += 50 * MS;
+    const uint64_t delay = i * 50ULL;        // 1 ms per second
+    if (heartbeat_sent_at(now - delay, &d)) {
+      accepted++;
+      node_on_can_rx(node, &(gate_frame_t){.addr = 0x111, .bus = 0, .len = 8});
+      node_on_can_rx(node, &(gate_frame_t){.addr = 0x222, .bus = 2, .len = 8});
+      if (delay > worst) worst = delay;
+    }
+    keep_sending();
+    node_poll(node);
+  }
+  CHECK(accepted > 0 && worst >= 395 * MS && worst <= 405 * MS);  // 100 ms taken as drift, 300 ms allowed on top
+
+  // the 100 ms are counted from the session's quickest message, not from a HELLO that was held up
+  start();
+  datagram_t slow_hello;
+  hello_datagram(&slow_hello, key, ++nonce, now - 250 * MS);
+  CHECK(give(&slow_hello));
+  node_poll(node);
+  session = info().session;
+  seq = 0;
+  worst = 0;
+  for (uint32_t i = 0; i < 20 * 600; i++) {
+    now += 50 * MS;
+    const uint64_t delay = i * 50ULL;
+    if (heartbeat_sent_at(now - delay, &d) && delay > worst) worst = delay;
+    node_poll(node);
+  }
+  CHECK(worst >= 395 * MS && worst <= 405 * MS);
+
+  // drift down (a fast phone clock) is followed
+  start();
+  engage();
+  uint64_t lead = 0;
+  for (int i = 0; i < 4000; i++) {
+    now += 50 * MS;
+    lead += 100;  // 0.2 %
+    CHECK(heartbeat_sent_at(now + lead, &d));
+    node_poll(node);
+  }
+  CHECK(info().stale == 0);
+}
+
+static void test_release_in_health(void) {
+  start();
+  engage();
+  run(20 * MS, 1);
+  const uint32_t before = n_out;
+  intercept = false;
+  run(20 * MS, 1);
+  opl_msg_t m;
+  opl_health_t h;
+  int seen = 0;
+  for (uint32_t i = before; i < n_out; i++) {
+    if (decode_out(i, &m) && m.type == OPL_HEALTH && opl_unpack_health(m.payload, m.len, &h)) {
+      seen += h.release_reason == GATE_REL_HARDWARE && !h.relay_intercept && h.mode == 0 && h.faults == 0;
+    }
+  }
+  CHECK(seen >= 1);  // within 20 ms: a change is sent at once
+
+  // closed and released again before the next HEALTH: only the reason differs, and that is sent at once too
+  start();
+  connect_phone(NULL);
+  car_runs = false;
+  run(30 * MS, 0);
+  const uint32_t quiet = n_out;
+  gate_heartbeat(true, 0);
+  CHECK(gate_set_mode(FORD, 0) == GATE_OK && gate_set_mode(0, 0) == GATE_OK);
+  now += 1 * MS;
+  node_poll(node);
+  CHECK(n_out == quiet + 1 && decode_out(quiet, &m) && m.type == OPL_HEALTH && opl_unpack_health(m.payload, m.len, &h) &&
+        h.release_reason == GATE_REL_HOST);
+
+  start();
+  engage();
+  queue_full = true;
+  run(300 * MS, 1);
+  CHECK(!relay && status().release_reason == GATE_REL_FWD_FAIL);
+  queue_full = false;
+  const uint32_t mark = n_out;
+  run(200 * MS, 1);
+  for (uint32_t i = mark; i < n_out; i++) {
+    if (decode_out(i, &m) && m.type == OPL_HEALTH && opl_unpack_health(m.payload, m.len, &h)) {
+      CHECK(h.release_reason == GATE_REL_FWD_FAIL && h.fwd_failed == status().fwd_failed && h.fwd_failed >= 10);
+    }
+  }
 }
 
 static void test_locked(void) {
@@ -585,6 +897,12 @@ int main(void) {
     test_floods();
     test_client_interop();
     test_random();
+    test_only_heartbeats_keep_controls();
+    test_can_tx_fields();
+    test_hello_leftovers();
+    test_rate_and_session_checks();
+    test_lateness();
+    test_release_in_health();
   } else {
     test_locked();
   }

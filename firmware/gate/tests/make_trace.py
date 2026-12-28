@@ -9,10 +9,10 @@ import cars
 import test_differential as diff
 from common import ffi
 
-OPS = ["OP_INIT", "OP_TICK", "OP_RX", "OP_TX", "OP_HEARTBEAT", "OP_SET_MODE", "OP_ALT_EXP", "OP_IGNITION", "OP_ESTOP"]
+OPS = ["OP_INIT", "OP_TICK", "OP_RX", "OP_TX", "OP_HEARTBEAT", "OP_SET_MODE", "OP_ALT_EXP", "OP_IGNITION", "OP_ESTOP", "OP_FAIL_MASK", "OP_INTERCEPT"]
 NAMES = {"gate_tick": "OP_TICK", "gate_on_can_rx": "OP_RX", "gate_can_tx": "OP_TX", "gate_heartbeat": "OP_HEARTBEAT",
          "gate_set_mode": "OP_SET_MODE", "gate_set_alternative_experience": "OP_ALT_EXP", "gate_set_ignition_line": "OP_IGNITION",
-         "gate_set_estop": "OP_ESTOP"}
+         "gate_set_estop": "OP_ESTOP", "th_set_fail_mask": "OP_FAIL_MASK", "th_set_intercept": "OP_INTERCEPT"}
 STEPS = 800
 
 ops: list[str] = []
@@ -54,12 +54,13 @@ class Recorder:
       sent_bus = out.bus
     st = ffi.new("gate_status_t *")
     if sent_before is None:
-      controls, faults, mode, rx_bad = 0, 0, 0, 0
+      controls, faults, mode, rx_bad, reason = 0, 0, 0, 0, 0
     else:
       self.lib.gate_get_status(st)
       controls, faults, mode, rx_bad = int(st.controls_allowed), st.faults, st.mode, int(st.rx_checks_invalid)
+      reason = st.release_reason
     ops.append(f"{{{t & 0xFFFFFFFF}u,{addr}u,{offset}u,{arg},{arg2},{kind},{bus},{length},{flags},{ret},{sent},{sent_bus},"
-               f"{controls},{faults},{mode},{rx_bad}}},")
+               f"{controls},{faults},{mode},{rx_bad},{reason}}},")
 
 
 def main():
@@ -81,7 +82,7 @@ def main():
     "#include <stdint.h>\n"
     f"enum {{ {', '.join(OPS)} }};\n"
     "typedef struct {\n  uint32_t t, addr, data;\n  int32_t arg, arg2;\n"
-    "  uint8_t op, bus, len, flags;\n  int8_t ret;\n  uint8_t sent, sent_bus, controls, faults;\n  uint16_t mode;\n  uint8_t rx_bad;\n"
+    "  uint8_t op, bus, len, flags;\n  int8_t ret;\n  uint8_t sent, sent_bus, controls, faults;\n  uint16_t mode;\n  uint8_t rx_bad, reason;\n"
     "} trace_op_t;\n"
     f"static const uint8_t trace_data[] = {{{body}}};\n"
     "static const trace_op_t trace[] = {\n" + "\n".join(ops) + "\n};\n")

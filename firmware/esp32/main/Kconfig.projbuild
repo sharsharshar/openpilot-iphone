@@ -22,7 +22,7 @@ menu "openpilot link bridge"
         default OPL_TRANSPORT_USB_NCM
 
         config OPL_TRANSPORT_WIFI
-            bool "Wi-Fi access point (WPA2/WPA3), UDP"
+            bool "Wi-Fi access point (WPA3), UDP"
             depends on SOC_WIFI_SUPPORTED
 
         config OPL_TRANSPORT_USB_NCM
@@ -55,9 +55,13 @@ menu "openpilot link bridge"
         config OPL_PIN_RELAY
             int "Relay driver, high = intercept. Needs an external pull-down"
             default 26 if IDF_TARGET_ESP32
-            default 18 if IDF_TARGET_ESP32C6
+            default 1 if IDF_TARGET_ESP32C5
+            default 10 if IDF_TARGET_ESP32C6
             default 20 if IDF_TARGET_ESP32P4
             default 4
+            help
+                The defaults have no internal pull-up at or after reset in Espressif's pin tables and are not strapping pins.
+                Still fit a 2.2 to 4.7 kOhm pull-down at a logic-level MOSFET gate, and scope the pin (README.md).
 
         config OPL_PIN_ESTOP
             int "E-stop, normally closed switch to GND (high = pressed)"
@@ -70,6 +74,7 @@ menu "openpilot link bridge"
             int "Status LED, high = on"
             default 6 if IDF_TARGET_ESP32C5
             default 1 if IDF_TARGET_ESP32P4
+            default 10 if IDF_TARGET_ESP32C3
             default 2
 
         config OPL_PIN_IGNITION
@@ -79,7 +84,7 @@ menu "openpilot link bridge"
         config OPL_PIN_SERVO
             int "Demo servo signal"
             default 25 if IDF_TARGET_ESP32
-            default 3 if IDF_TARGET_ESP32C6
+            default 3 if IDF_TARGET_ESP32C6 || IDF_TARGET_ESP32C3
             default 24 if IDF_TARGET_ESP32C5
             default 2 if IDF_TARGET_ESP32P4
             default 8
@@ -134,13 +139,6 @@ menu "openpilot link bridge"
         default 2000000
         depends on SOC_TWAI_SUPPORT_FD
 
-    config OPL_CAN_TX_SINGLE_BUS
-        bool "Bench only: transmit on bus 0 when there is no second bus"
-        default n
-        help
-            Without both bus 0 and bus 2 the bridge cannot sit between camera and car, so by default its controller stays
-            listen-only and the relay is never energised. This lets a bench setup transmit on bus 0. The relay stays off.
-
     config OPL_CAN_SIMULATED
         bool "Test only: simulated car instead of CAN controllers"
         default n
@@ -148,7 +146,7 @@ menu "openpilot link bridge"
             The CAN pins and the relay pin are never driven. Console keys: c cruise, b brake, s car status, p panic, h hang the gate task.
 
     config OPL_BUS_OFF_WAIT_MS
-        int "After bus-off: stay listen-only this long (ms)"
+        int "After bus-off or a stuck transmit: stay listen-only this long (ms)"
         default 1000
         range 100 60000
 

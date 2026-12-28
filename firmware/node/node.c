@@ -10,6 +10,7 @@
 #define HELLO_MEMORY 64U                // connection attempts whose HELLOs are remembered
 #define MAX_AGE_US GATE_LINK_STALE_US   // how much later than usual a command may arrive
 #define STALE_RESET_US 1000000U         // only late messages for this long: end the session
+#define BASE_RISE_MAX_US 100000         // the lateness baseline ends at most this far above the session's quickest message
 
 typedef struct {
   uint64_t level, at_us;  // level in millionths of a token
@@ -31,6 +32,7 @@ struct node {
   uint32_t seen_count, seen_next;
 
   int64_t base_offset;    // smallest (our clock - phone clock) seen lately
+  int64_t floor_offset;   // smallest in the session
   uint64_t base_at_us, stale_since_us;
 
   uint64_t last_health_us, next_health_us, last_heartbeat_us;
@@ -96,7 +98,7 @@ static bool status_changed(const gate_status_t *a, const gate_status_t *b) {
          a->controls_allowed != b->controls_allowed || a->silent != b->silent || a->relay_intercept != b->relay_intercept ||
          a->heartbeat_lost != b->heartbeat_lost || a->link_stale != b->link_stale || a->estop != b->estop ||
          a->ignition != b->ignition || a->rx_checks_invalid != b->rx_checks_invalid || a->locked != b->locked ||
-         a->faults != b->faults;
+         a->faults != b->faults || a->release_reason != b->release_reason;
 }
 
 static void send_health(node_t *n, const gate_status_t *s) {
@@ -104,7 +106,8 @@ static void send_health(node_t *n, const gate_status_t *s) {
     .mode = s->mode, .param = s->param, .alternative_experience = s->alternative_experience,
     .controls_allowed = s->controls_allowed, .silent = s->silent, .relay_intercept = s->relay_intercept,
     .heartbeat_lost = s->heartbeat_lost, .link_stale = s->link_stale, .estop = s->estop, .ignition = s->ignition,
-    .rx_checks_invalid = s->rx_checks_invalid, .locked = s->locked,
+    .rx_checks_invalid = s->rx_checks_invalid, .locked = s->locked, .release_reason = s->release_reason,
+    .fwd_failed = s->fwd_failed,
     .faults = s->faults, .tx_sent = s->tx_sent, .tx_blocked = s->tx_blocked, .rx_invalid = s->rx_invalid, .uptime_s = s->uptime_s,
     .link_rx_accepted = n->info.rx_accepted, .link_rx_bad = n->info.rx_bad, .link_rx_bad_session = n->info.rx_bad_session,
     .link_rx_replay = n->info.rx_replay, .link_heartbeats = n->info.heartbeats, .link_model_cmds = n->info.model_cmds};
@@ -208,21 +211,26 @@ static bool on_hello(node_t *n, const opl_msg_t *m, uint64_t now) {
   n->can_used = 0;
   n->stale_since_us = 0;
   n->base_offset = (int64_t)(now - m->t_us);
+  n->floor_offset = n->base_offset;
   n->base_at_us = now;
   return true;
 }
 
-// Phone and bridge clocks are not synchronised, so only the change in their difference says anything: a message that is
-// much later than the quickest recent one was held up on the way. The baseline may rise by 1 ms per second (clock drift).
-static bool arrived_in_time(node_t *n, uint64_t t_us, uint64_t now) {
+// Phone and bridge clocks are not synchronised, so only the change in their difference says anything. Returns how much
+// later than the quickest recent message this one is. The baseline may rise by 1 ms per second (clock drift), and in all
+// by no more than BASE_RISE_MAX_US, so that a delay that grows slowly is seen too.
+static uint64_t lateness(node_t *n, uint64_t t_us, uint64_t now) {
   const int64_t offset = (int64_t)(now - t_us);
-  const int64_t base = (int64_t)((uint64_t)n->base_offset + (now - n->base_at_us) / 1000U);
+  int64_t base = (int64_t)((uint64_t)n->base_offset + (now - n->base_at_us) / 1000U);
+  const int64_t cap = (int64_t)((uint64_t)n->floor_offset + BASE_RISE_MAX_US);
+  if (base > cap) base = cap;
   if (offset <= base) {
     n->base_offset = offset;
     n->base_at_us = now;
-    return true;
+    if (offset < n->floor_offset) n->floor_offset = offset;
+    return 0;
   }
-  return (uint64_t)offset - (uint64_t)base <= MAX_AGE_US;
+  return (uint64_t)offset - (uint64_t)base;
 }
 
 static void on_set_safety(const opl_set_safety_t *v) {
@@ -233,7 +241,7 @@ static void on_set_safety(const opl_set_safety_t *v) {
     (void)gate_set_mode(MODE_SILENT, 0U);  // it can only change outside car modes
     (void)gate_set_alternative_experience(alt);
   }
-  (void)gate_set_mode(v->mode, v->param);  // a refusal ends in SILENT, which HEALTH shows
+  (void)gate_set_mode(v->mode, v->param);  // refused without a fresh heartbeat. A refusal ends in SILENT, which HEALTH shows
 }
 
 static void on_can_tx(node_t *n, const opl_msg_t *m) {
@@ -299,7 +307,8 @@ bool node_on_datagram(node_t *n, const uint8_t *buf, size_t len) {
     else n->info.rx_bad++;
     return false;
   }
-  if (arrived_in_time(n, m.t_us, now)) {
+  const uint64_t late = lateness(n, m.t_us, now);
+  if (late <= MAX_AGE_US) {
     n->stale_since_us = 0;
   } else if (m.type != OPL_PING) {  // a late PING is still answered, so that the phone can measure the delay
     n->info.rx_replay++;
@@ -321,9 +330,9 @@ bool node_on_datagram(node_t *n, const uint8_t *buf, size_t len) {
     case OPL_HEARTBEAT: {
       bool engaged;
       if (opl_unpack_heartbeat(m.payload, m.len, &engaged)) {
-        gate_heartbeat(engaged);
+        gate_heartbeat(engaged, (uint32_t)late);
         n->info.heartbeats++;
-        n->last_heartbeat_us = now;
+        n->last_heartbeat_us = now - late;
       }
       break;
     }
@@ -331,7 +340,6 @@ bool node_on_datagram(node_t *n, const uint8_t *buf, size_t len) {
       opl_set_safety_t v;
       if (opl_unpack_set_safety(m.payload, m.len, &v)) {
         on_set_safety(&v);
-        n->last_heartbeat_us = now;  // a mode just set gets the full link release time
       }
       break;
     }

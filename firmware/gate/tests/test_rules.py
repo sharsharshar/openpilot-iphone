@@ -12,7 +12,7 @@ LIB_LOCKED = None   # built without the define, so the header's default applies
 
 def setUpModule():
   global LIB, LIB_LOCKED
-  LIB = c.build(car_tx=True)
+  LIB = c.build(car_tx=True, defines=c.NO_RELEASE)   # test_release.py has the release rules
   LIB_LOCKED = c.build(car_tx=None)
 
 
@@ -48,7 +48,7 @@ class TestBoot(Base):
     self.assertFalse(g.lib.th_bad_ctx())
 
   def test_incomplete_hal_refuses_everything(self):
-    for missing in range(1, 6):
+    for missing in range(1, 7):
       with self.subTest(missing=missing):
         g = c.Gate(LIB, missing=missing)
         st = g.status
@@ -56,7 +56,7 @@ class TestBoot(Base):
         self.assertEqual(g.lib.gate_set_mode(c.TOYOTA, 73), c.ERR_FAULT)
         self.assertEqual(g.lib.gate_set_alternative_experience(1), c.ERR_FAULT)
         self.assertEqual(g.tx(frame(0x2E4, data=bytes(5))), c.TX_SILENT)
-        g.lib.gate_heartbeat(True)
+        g.hb(True)
         g.lib.gate_set_estop(True)
         g.rx(frame(0x100))
         g.tick()
@@ -70,7 +70,7 @@ class TestBoot(Base):
     lib = c.load_fresh(LIB)
     self.assertEqual(lib.gate_set_mode(c.TOYOTA, 73), c.ERR_FAULT)
     self.assertEqual(lib.gate_can_tx(frame(0x2E4, data=bytes(5))), c.TX_SILENT)
-    lib.gate_heartbeat(True)
+    lib.gate_heartbeat(True, 0)
     lib.gate_on_can_rx(frame(0x100))
     lib.gate_tick()
     s = ffi.new("gate_status_t *")
@@ -104,7 +104,7 @@ class TestLocked(Base):
     for mode in list(range(0, 64)) + [255, 0xFFFF]:
       err = g.lib.gate_set_mode(mode, 0)
       self.assertEqual(err == c.OK, mode in (c.SILENT, c.NOOUTPUT), mode)
-      g.lib.gate_heartbeat(True)
+      g.hb(True)
       self.assertNotEqual(g.tx(frame(0x2E4, data=bytes(5))), c.SENT)
       g.rx(frame(0x100, bus=2))
       self.assertEqual(g.sent(), [])
@@ -124,7 +124,7 @@ class TestModes(Base):
       for lib in (LIB, LIB_LOCKED):
         with self.subTest(mode=mode, locked=lib is LIB_LOCKED):
           g = self.make(lib=lib)
-          err = g.lib.gate_set_mode(mode, 0)
+          err = g.set_mode(mode)
           if lib is LIB:
             self.assertEqual(err, c.ERR_MODE)
           else:
@@ -143,11 +143,11 @@ class TestModes(Base):
   def test_car_and_nooutput_wiring(self):
     g = self.make()
     g.events()
-    self.assertEqual(g.lib.gate_set_mode(c.TOYOTA, 73), c.OK)
+    self.assertEqual(g.set_mode(c.TOYOTA, 73), c.OK)
     self.assertEqual(g.events(), "SsR")     # controllers live before the relay takes over
     st = g.status
     self.assertEqual((st.mode, st.param, st.silent, st.relay_intercept, st.controls_allowed), (c.TOYOTA, 73, False, True, False))
-    self.assertEqual(g.lib.gate_set_mode(c.TOYOTA, 73), c.OK)
+    self.assertEqual(g.set_mode(c.TOYOTA, 73), c.OK)
     self.assertEqual(g.events(), "SsR")     # queue flushed, relay never released
     self.assertEqual(g.lib.gate_set_mode(c.NOOUTPUT, 0), c.OK)
     self.assertEqual(g.events(), "rSs")     # relay released first
@@ -156,7 +156,7 @@ class TestModes(Base):
     self.assertEqual(g.tx(frame(0x2E4, data=bytes(5))), c.BLOCKED)
     g.rx(frame(0x100, bus=2))
     self.assertEqual(g.sent(), [])
-    g.lib.gate_set_mode(c.TOYOTA, 73)
+    g.set_mode(c.TOYOTA, 73)
     g.events()
     self.assertEqual(g.lib.gate_set_mode(c.SILENT, 0), c.OK)
     self.assertEqual(g.events(), "rS")
@@ -178,7 +178,7 @@ class TestModes(Base):
     self.assertEqual(g.lib.gate_set_alternative_experience(1), c.OK)
     for bad in (-1, 0x10000):
       self.assertEqual(g.lib.gate_set_alternative_experience(bad), c.ERR_MODE)
-    g.lib.gate_set_mode(c.TOYOTA, 73)
+    g.set_mode(c.TOYOTA, 73)
     self.assertEqual(g.lib.gate_set_alternative_experience(16), c.ERR_MODE)
     self.assertEqual(g.status.alternative_experience, 1)   # persists into the car mode, as panda
     g.lib.gate_set_mode(c.NOOUTPUT, 0)
@@ -188,11 +188,11 @@ class TestModes(Base):
 
 class TestHeartbeat(Base):
   def car_mode_after_one_hz(self, ignition: bool):
-    """A car mode entered just after a 1 Hz pass, with no heartbeat ever sent. Passes are at start + n seconds."""
+    """A car mode entered just after a 1 Hz pass, with one heartbeat to get it. Passes are at start + n seconds."""
     g = self.make()
     g.lib.gate_set_ignition_line(ignition)
     g.run(c.SEC + 10_000)
-    self.assertEqual(g.lib.gate_set_mode(c.TOYOTA, 73), c.OK)
+    self.assertEqual(g.set_mode(c.TOYOTA, 73), c.OK)
     return g
 
   def seconds_until_silent(self, g, limit=10):
@@ -213,16 +213,16 @@ class TestHeartbeat(Base):
     g = self.car_mode_after_one_hz(True)
     for _ in range(20):
       g.run(c.SEC, heartbeat=None)
-      g.lib.gate_heartbeat(False)
+      g.hb(False)
       self.assertEqual(g.status.mode, c.TOYOTA)
     self.assertEqual(self.seconds_until_silent(g), 5)
-    g.lib.gate_heartbeat(False)
+    g.hb(False)
     self.assertFalse(g.status.heartbeat_lost)
 
   def test_can_ignition_gives_5s_and_expires(self):
     g = self.make()
     g.run(c.SEC + 10_000)
-    g.lib.gate_set_mode(c.TOYOTA, 73)
+    g.set_mode(c.TOYOTA, 73)
     ign = frame(0x1F1, data=bytes([2, 0, 0, 0, 0, 0, 0, 0]))  # GM run
     for _ in range(8):
       g.rx(ign)
@@ -239,7 +239,7 @@ class TestHeartbeat(Base):
   def test_nooutput_needs_heartbeat_too(self):
     g = self.make()
     g.run(c.SEC + 10_000)
-    g.lib.gate_heartbeat(False)
+    g.hb(False)
     g.lib.gate_set_mode(c.NOOUTPUT, 0)
     g.run(c.SEC, heartbeat=False)
     self.assertEqual(g.status.mode, c.NOOUTPUT)
@@ -247,11 +247,14 @@ class TestHeartbeat(Base):
     self.assertSilent(g)
     self.assertFalse(g.status.heartbeat_lost)  # only a car mode reports it
 
-  def test_entering_a_car_mode_restarts_the_count(self):
+  def test_entering_a_car_mode_does_not_restart_the_count(self):
+    """panda restarts it. Here the timeout runs from the last heartbeat, not from the mode request."""
     g = self.make()
-    g.run(20 * c.SEC)
-    g.lib.gate_set_mode(c.TOYOTA, 73)
-    self.assertEqual(self.seconds_until_silent(g), 2)
+    g.run(20 * c.SEC + 800_000)
+    g.hb()
+    g.run(250_000)                      # a 1 Hz pass falls in between
+    self.assertEqual(g.lib.gate_set_mode(c.TOYOTA, 73), c.OK)
+    self.assertEqual(self.seconds_until_silent(g), 1)
 
   def test_not_engaged_heartbeat_ends_controls_after_3_passes(self):
     g, car, s = self.toyota()
@@ -279,7 +282,7 @@ class TestHeartbeat(Base):
 class TestStaleLink(Base):
   def engaged_at_last_heartbeat(self):
     g, car, s = self.toyota()
-    g.lib.gate_heartbeat(True)
+    g.hb(True)
     g.tick()
     return g, car, s, g.t
 
@@ -304,7 +307,7 @@ class TestStaleLink(Base):
   def test_late_heartbeat_does_not_hide_the_gap(self):
     g, _, _, t = self.engaged_at_last_heartbeat()
     g.at(t + c.STALE_US + 1000)
-    g.lib.gate_heartbeat(True)
+    g.hb(True)
     self.assertFalse(g.status.controls_allowed)
     self.assertFalse(g.status.link_stale)
 
@@ -334,7 +337,8 @@ class TestStaleLink(Base):
     g = self.make()
     car, s = cars.Toyota(), cars.new_state()
     g.lib.gate_set_ignition_line(True)
-    g.lib.gate_set_mode(car.mode, car.param)
+    g.set_mode(car.mode, car.param)
+    g.run(c.STALE_US)
     for cruise in (False, True):
       s["cruise"] = cruise
       for m in car.background(s):
@@ -349,8 +353,8 @@ class TestLateTick(Base):
     "tick": lambda g: g.tick(),
     "tx": lambda g: g.tx(frame(0x2E4, data=bytes(5))),
     "rx": lambda g: g.rx(frame(0x123, bus=2)),
-    "heartbeat": lambda g: g.lib.gate_heartbeat(True),
-    "set_mode": lambda g: g.lib.gate_set_mode(c.TOYOTA, 73),
+    "heartbeat": lambda g: g.hb(True),
+    "set_mode": lambda g: g.lib.gate_set_mode(c.NOOUTPUT, 0),
     "status": lambda g: g.status,
   }
 
@@ -386,7 +390,7 @@ class TestLateTick(Base):
     self.assertEqual(g.lib.gate_set_mode(c.SILENT, 0), c.OK)
     g.lib.th_init(0, 0)
     g.at(0)
-    self.assertEqual(g.lib.gate_set_mode(c.TOYOTA, 73), c.OK)
+    self.assertEqual(g.set_mode(c.TOYOTA, 73), c.OK)
 
 
 class TestWraparound(Base):
@@ -424,7 +428,7 @@ class TestWraparound(Base):
     g = self.make(self.WRAP - 2 * c.SEC)
     g.lib.gate_set_ignition_line(True)
     g.run(c.SEC + 10_000)
-    g.lib.gate_set_mode(c.TOYOTA, 73)
+    g.set_mode(c.TOYOTA, 73)
     g.run(4 * c.SEC + 900_000)
     self.assertEqual(g.status.mode, c.TOYOTA)
     g.run(200_000)
@@ -432,7 +436,7 @@ class TestWraparound(Base):
 
   def test_stale_stays_stale_after_a_whole_period(self):
     g = self.make(0)
-    g.lib.gate_heartbeat(True)
+    g.hb(True)
     g.run(self.WRAP + 10_000, step=300_000)
     self.assertTrue(g.status.link_stale)
     self.assertEqual(g.status.faults, 0)
@@ -482,7 +486,7 @@ class TestFaults(Base):
 
   def test_no_relay_malfunction_during_switch_over(self):
     g = self.make()
-    g.lib.gate_set_mode(c.TOYOTA, 73)
+    g.set_mode(c.TOYOTA, 73)
     g.rx(frame(0x2E4, bus=0, data=bytes(5)))
     self.assertEqual(g.status.faults, 0)
 
@@ -511,8 +515,8 @@ class TestFaults(Base):
 
   def test_controls_forged_while_disengaged(self):
     g = self.make()
-    g.lib.gate_set_mode(c.TOYOTA, 73)
-    g.lib.gate_heartbeat(True)
+    g.set_mode(c.TOYOTA, 73)
+    g.hb(True)
     g.lib.th_corrupt_controls(0)
     g.lib.th_corrupt_controls(1)
     g.tick()

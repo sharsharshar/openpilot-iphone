@@ -21,6 +21,8 @@ import traceback
 from common import KEY_FILE, OTHER_KEY_FILE, PhoneProc, Proxy, Sim, now_us, prepare
 
 SILENT, FORD = 0, 6
+# GATE_REL_*
+REL_HEARTBEAT, REL_HARDWARE, REL_BUS_QUIET, REL_FWD_FAIL, REL_HOST_QUIET = 2, 5, 6, 7, 8
 
 
 class Rig:
@@ -64,7 +66,7 @@ class Rig:
       assert s["relay"] == 0 and s["controls"] == 0, s
     else:
       assert s["relay"] == 1 and s["controls"] == 0, s
-    out["end"] = f"relay={s['relay']} mode={s['mode']} faults={s['faults']}"
+    out["end"] = f"relay={s['relay']} mode={s['mode']} faults={s['faults']} reason={s['release_reason']}"
     return out
 
   def stays_engaged(self, seconds: float):
@@ -107,7 +109,7 @@ def kill(ignition=True, sim=()):
     t0 = r.mark()
     r.phone.p.kill()
     out = r.measure(t0)
-    assert out["controls"] < 400, out
+    assert out["controls"] < 400 and out["relay"] < 1200, out
     return out
   finally:
     r.close()
@@ -204,18 +206,18 @@ def link_cut():
 
 
 def stall():
-  """The network holds the phone's datagrams for 1 s and then delivers them all."""
+  """The network holds the phone's datagrams for 0.7 s and then delivers them all."""
   r = Rig()
   try:
     r.engage()
     t0 = r.mark()
-    r.sim.cmd("stall 1000")
+    r.sim.cmd("stall 700")
     out = {"controls": (r.sim.first("controls", "0", t0) - t0) / 1000}
     time.sleep(0.3)
     before = r.sim.stats()
     time.sleep(1.2)
     s = r.sim.stats()
-    assert s["stale_dropped"] > 50 and s["controls"] == 0 and s["relay"] == 1, s
+    assert s["stale_dropped"] > 30 and s["controls"] == 0 and s["relay"] == 1, s
     out["end"] = f"{s['stale_dropped']} late datagrams dropped on arrival, relay=1 mode={s['mode']}"
     assert before["heartbeats"] <= s["heartbeats"]
     return out
@@ -462,7 +464,78 @@ def relay_stuck():
     out = {"controls": (r.sim.first("controls", "0", t0) - t0) / 1000}
     s = r.sim.stats()
     assert s["faults"] & 2 and s["mode"] == SILENT, s
-    out["end"] = f"camera traffic on bus 0 latches the relay fault: faults={s['faults']} mode=0"
+    out["end"] = f"the same frames on both sides latch the relay fault: faults={s['faults']} mode=0"
+    return out
+  finally:
+    r.close()
+
+
+def released(command: str, reason: int, limit_ms: float, phone_side: bool = False, faults: int = 0):
+  """One thing stops working while engaged; the relay must release for that reason."""
+  r = Rig()
+  try:
+    r.engage()
+    t0 = r.mark()
+    (r.phone.send if phone_side else r.sim.cmd)(command)
+    out = r.measure(t0)
+    s = r.sim.stats()
+    assert out["relay"] < limit_ms and s["release_reason"] == reason and s["faults"] == faults, (out, s)
+    return out
+  finally:
+    r.close()
+
+
+def no_can_tx():
+  """Heartbeats go on, the code that builds car frames has stopped."""
+  return released("mute", REL_HOST_QUIET, 1200, phone_side=True)
+
+
+def camera_side_dead():
+  return released("dead2 1", REL_BUS_QUIET, 650)
+
+
+def car_side_dead():
+  return released("dead0 1", REL_BUS_QUIET, 650)
+
+
+def forward_fails():
+  return released("sendfail 1", REL_FWD_FAIL, 250)
+
+
+def cannot_intercept():
+  """A controller goes bus-off or away. Asking for the mode again is refused while it lasts."""
+  r = Rig(phone=("--resume",))
+  try:
+    r.engage()
+    t0 = r.mark()
+    r.sim.cmd("cannot 1")
+    out = r.measure(t0)
+    time.sleep(1.5)
+    s = r.sim.stats()
+    assert out["relay"] < 100 and s["relay"] == 0 and s["mode"] == SILENT and s["faults"] == 0, (out, s)
+    assert not [e for e in r.sim.events() if e[0] > t0 + 100_000 and e[1:] == ("relay", "1")]
+    r.sim.cmd("cannot 0")
+    r.sim.first("relay", "1", t0 + 100_000)
+    out["end"] = "released at once, the mode is refused while it lasts, no latched fault"
+    return out
+  finally:
+    r.close()
+
+
+def relay_stuck_at_entry():
+  """The relay does not open when the car mode is set: the joined wires loop frames until the gate sees them on both sides."""
+  r = Rig(phone=("--wait-go",))
+  try:
+    r.sim.cmd("relaystuck 1")
+    r.phone.send("go")
+    start = r.sim.first("mode", str(FORD), 0, timeout=15)
+    out = {"controls": 0.0, "relay": (r.sim.first("faults", "2", start) - start) / 1000}
+    time.sleep(0.3)
+    a = r.sim.stats()
+    time.sleep(0.3)
+    b = r.sim.stats()
+    assert out["relay"] < 150 and b["mode"] == SILENT and b["tx_fwd"] == a["tx_fwd"], (out, a, b)
+    out["end"] = f"fault {out['relay']:.0f} ms after the mode was set ('relay' column), {b['tx_fwd']} frames forwarded in all, then none"
     return out
   finally:
     r.close()
@@ -520,7 +593,8 @@ def rough_network(seconds: float = 8.0):
 
 SCENARIOS = {f.__name__: f for f in (normal, kill, kill_ignition_off, kill_link_release, freeze, freeze_short, hang, link_cut,
                                      stall, reboot, bridge_restart, second_phone, wrong_key, replay_live, replay_after_reboot,
-                                     withheld_hello, estop, brake, cruise_off, firmware_hang, relay_stuck, rough_network)}
+                                     withheld_hello, estop, brake, cruise_off, firmware_hang, relay_stuck, rough_network, no_can_tx,
+                                     camera_side_dead, car_side_dead, forward_fails, cannot_intercept, relay_stuck_at_entry)}
 TIMES = ("controls", "relay", "phone_tx", "any_tx", "car_no_steer", "reconnect")
 
 

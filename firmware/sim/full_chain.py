@@ -11,6 +11,7 @@ from phone import ACC, DT, STEER, Phone, RecordedModel
 from opendbc.car.ford import fordcan
 
 failures = []
+KEEPALIVE = 0x3CA  # Lane_Assist_Data1, all zero: allowed whether engaged or not, and no check injects it
 
 
 class Chain:
@@ -30,8 +31,12 @@ class Chain:
       self.peak = [max(self.peak[0], abs(self.ph.desired[0])), max(self.peak[1], abs(self.ph.desired[1]))]
       if self.ph.CS is not None:
         self.moved = max(self.moved, abs(self.ph.CS.yawRate))
-      if send is not None:
-        self.ph.send_frames(send(i))
+      frames = send(i) if send is not None else []
+      if not self.ph.send_control and i % 10 == 0:
+        # the gate releases the relay after 1 s without a host frame: keep one going that no check counts
+        frames = frames + [(KEEPALIVE, bytes(8), self.can.main)]
+      if frames:
+        self.ph.send_frames(frames)
         self.ph.flush()
       due += DT
       time.sleep(max(0.0, due - time.monotonic()))
@@ -59,8 +64,9 @@ class Chain:
     self.ph.verdict.clear()
     self.run(seconds, lambda i: frames_at.get(i, []))
     got = {"returned": 0, "rejected": 0}
-    for (_, kind), v in self.ph.verdict.items():
-      got[kind] += v
+    for (addr, kind), v in self.ph.verdict.items():
+      if addr != KEEPALIVE:
+        got[kind] += v
     return got
 
   def close(self):

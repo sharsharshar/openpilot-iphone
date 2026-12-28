@@ -31,7 +31,7 @@ enum {
 };
 
 enum { OPL_HELLO_LEN = 4, OPL_WELCOME_LEN = 16, OPL_PING_LEN = 0, OPL_PONG_LEN = 12, OPL_HEARTBEAT_LEN = 4,
-       OPL_SET_SAFETY_LEN = 8, OPL_HEALTH_LEN = 56, OPL_MODEL_CMD_LEN = 20, OPL_CAR_STATE_LEN = 8 };
+       OPL_SET_SAFETY_LEN = 8, OPL_HEALTH_LEN = 60, OPL_MODEL_CMD_LEN = 20, OPL_CAR_STATE_LEN = 8 };
 
 typedef enum {
   OPL_OK = 0,
@@ -101,12 +101,13 @@ bool opl_unpack_set_safety(const uint8_t *p, size_t len, opl_set_safety_t *out);
 
 // gate_status_t (firmware/gate/gate.h) field for field, then the bridge's link counters.
 // Wire: u16 mode, u16 param, i32 alternative_experience, u16 flag bits (in the order of the bools below, bit 0 first),
-// u16 0, then 11 u32 in the order below.
+// u16 release_reason (GATE_REL_*), then 12 u32 in the order below.
 typedef struct {
   uint16_t mode, param;
   int32_t alternative_experience;
   bool controls_allowed, silent, relay_intercept, heartbeat_lost, link_stale, estop, ignition, rx_checks_invalid, locked;
-  uint32_t faults, tx_sent, tx_blocked, rx_invalid, uptime_s;
+  uint16_t release_reason;
+  uint32_t faults, tx_sent, tx_blocked, rx_invalid, uptime_s, fwd_failed;
   uint32_t link_rx_accepted, link_rx_bad, link_rx_bad_session, link_rx_replay, link_heartbeats, link_model_cmds;
 } opl_health_t;
 size_t opl_pack_health(uint8_t *out, size_t cap, const opl_health_t *v);

@@ -23,11 +23,11 @@ typedef struct {
 } can_stats_t;
 void can_init(void);               // every controller comes up listen-only
 uint8_t can_bus_count(void);       // highest configured bus number + 1
-bool can_can_intercept(void);      // buses 0 and 2 both there: the relay may be energised
+bool can_can_intercept(void);      // gate_hal_t.can_intercept: buses 0 and 2 can both take part
 bool can_send(const gate_frame_t *f);
 void can_set_silent(bool silent);  // drops everything queued
 bool can_receive(gate_frame_t *f);
-bool can_service(void);            // true: a controller went bus-off since the last call
+bool can_service(void);            // true: a controller was put on hold (bus-off, or it cannot send)
 void can_get_stats(can_stats_t *out);
 
 // ---- phone link (net.c): its own tasks, joined to the gate task by queues that never block it ----
@@ -41,7 +41,9 @@ typedef struct {
   uint8_t data[OPL_MAX_DATAGRAM + 1];  // one more, so that an oversized datagram is seen as such
 } net_packet_t;
 bool net_start(void);
-bool net_receive(net_packet_t *p);
+void net_set_peer(const net_peer_t *peer, uint32_t session);  // whose datagrams count; session 0: only HELLOs
+bool net_receive(net_packet_t *p);        // from the current peer, in the current session
+bool net_receive_hello(net_packet_t *p);  // from anyone
 void net_send(const net_peer_t *peer, const uint8_t *buf, size_t len);
 uint32_t net_drops(void);
 

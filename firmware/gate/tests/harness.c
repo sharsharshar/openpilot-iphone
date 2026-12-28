@@ -9,6 +9,8 @@
 
 static uint32_t now_us;
 static bool send_ok, relay, silent, bad_ctx;
+static int intercept;       // can_intercept: 0 no, 1 yes, 2 only while silent (the controllers fail when they are opened)
+static unsigned fail_mask;  // bit n: queueing on bus n fails
 static gate_frame_t sent[TH_MAX_SENT];
 static int n_sent, n_events;
 static char events[TH_MAX_EVENTS + 1];
@@ -24,17 +26,22 @@ static void event(char c) {
 static uint32_t h_now(void *ctx) { check_ctx(ctx); return now_us; }
 static bool h_send(void *ctx, const gate_frame_t *f) {
   check_ctx(ctx);
-  if (send_ok && (n_sent < TH_MAX_SENT)) {
+  const bool ok = send_ok && ((fail_mask & (1U << f->bus)) == 0U);
+  if (ok && (n_sent < TH_MAX_SENT)) {
     sent[n_sent++] = *f;
   }
-  return send_ok;
+  return ok;
 }
 static void h_relay(void *ctx, bool on) { check_ctx(ctx); relay = on; event(on ? 'R' : 'r'); }
 static void h_silent(void *ctx, bool s) { check_ctx(ctx); silent = s; event(s ? 'S' : 's'); }
 
-// missing: 0 none, 1 now_us, 2 can_send, 3 set_relay, 4 set_silent, 5 no HAL at all
+static bool h_intercept(void *ctx) { check_ctx(ctx); return (intercept == 2) ? silent : (intercept != 0); }
+
+// missing: 0 none, 1 now_us, 2 can_send, 3 set_relay, 4 set_silent, 5 no HAL at all, 6 can_intercept
 void th_init(uint32_t start_us, int missing) {
-  gate_hal_t hal = {h_now, h_send, h_relay, h_silent};
+  gate_hal_t hal = {h_now, h_send, h_relay, h_silent, h_intercept};
+  intercept = 1;
+  fail_mask = 0U;
   now_us = start_us;
   send_ok = true;
   relay = true;   // so that a test sees gate_init release it
@@ -47,11 +54,14 @@ void th_init(uint32_t start_us, int missing) {
   if (missing == 2) hal.can_send = NULL;
   if (missing == 3) hal.set_relay = NULL;
   if (missing == 4) hal.set_silent = NULL;
+  if (missing == 6) hal.can_intercept = NULL;
   gate_init((missing == 5) ? NULL : &hal, &cookie);
 }
 
 void th_set_now(uint32_t t) { now_us = t; }
 void th_set_send_ok(bool ok) { send_ok = ok; }
+void th_set_fail_mask(unsigned mask) { fail_mask = mask; }
+void th_set_intercept(int v) { intercept = v; }
 int th_sent_count(void) { return n_sent; }
 void th_sent_get(int i, gate_frame_t *out) { *out = sent[i]; }
 void th_sent_clear(void) { n_sent = 0; }

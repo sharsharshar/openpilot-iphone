@@ -66,6 +66,20 @@ static void golden(void) {
   CHECK(opl_pack_model_cmd(p, sizeof(p), &c) == sizeof(p));
   CHECK(opl_encode(out, sizeof(out), OPL_MODEL_CMD, 0xAABBCCDD, 7, 0x1122334455667788ull, p, sizeof(p), KEY) == n);
   CHECK(memcmp(out, want, n) == 0);
+
+  // HEALTH as golden.py encodes it: flags controls_allowed, relay_intercept, ignition, locked
+  uint8_t hw[128], hp[OPL_HEALTH_LEN];
+  const size_t hn = unhex("4f4c0114ddccbbaa0900000088776655443322113c00000006000100fdffffff4501080065000000660000006700000068000000690000006a0000006b0000006c0000006d0000006e0000006f00000070000000d9d5bb3609a9ae6f42be945bfef10e1e", hw);
+  const opl_health_t h = {.mode = 6, .param = 1, .alternative_experience = -3, .controls_allowed = true, .relay_intercept = true,
+                          .ignition = true, .locked = true, .release_reason = 8, .faults = 101, .tx_sent = 102, .tx_blocked = 103,
+                          .rx_invalid = 104, .uptime_s = 105, .fwd_failed = 106, .link_rx_accepted = 107, .link_rx_bad = 108,
+                          .link_rx_bad_session = 109, .link_rx_replay = 110, .link_heartbeats = 111, .link_model_cmds = 112};
+  CHECK(opl_pack_health(hp, sizeof(hp), &h) == OPL_HEALTH_LEN);
+  CHECK(opl_encode(out, sizeof(out), OPL_HEALTH, 0xAABBCCDD, 9, 0x1122334455667788ull, hp, sizeof(hp), KEY) == hn);
+  CHECK(memcmp(out, hw, hn) == 0);
+  opl_health_t back;
+  CHECK(opl_unpack_health(hw + OPL_HEADER_LEN, OPL_HEALTH_LEN, &back) && back.release_reason == 8 && back.fwd_failed == 106 &&
+        back.uptime_s == 105 && back.link_model_cmds == 112 && back.ignition && !back.silent);
 }
 
 // One valid datagram of every type.
@@ -156,7 +170,8 @@ static void round_trips(void) {
   h.mode = 4; h.param = 5; h.alternative_experience = -3;
   h.silent = h.link_stale = h.locked = true;
   h.faults = 1; h.tx_sent = 2; h.tx_blocked = 3; h.rx_invalid = 4; h.uptime_s = 5; h.link_rx_accepted = 6; h.link_rx_bad = 7;
-  h.link_rx_bad_session = 8; h.link_rx_replay = 9; h.link_heartbeats = 10; h.link_model_cmds = 11;
+  h.link_rx_bad_session = 8; h.link_rx_replay = 9; h.link_heartbeats = 10; h.link_model_cmds = 11; h.fwd_failed = 12;
+  h.release_reason = 7;
   CHECK(opl_pack_health(p, sizeof(p), &h) == OPL_HEALTH_LEN);
   add(8, OPL_HEALTH, OPL_FROM_BRIDGE, p, OPL_HEALTH_LEN);
   m = dec(8);
@@ -166,7 +181,7 @@ static void round_trips(void) {
         !h2.relay_intercept && !h2.heartbeat_lost && h2.link_stale && !h2.estop && !h2.ignition && !h2.rx_checks_invalid &&
         h2.locked && h2.faults == 1 && h2.tx_sent == 2 && h2.tx_blocked == 3 && h2.rx_invalid == 4 && h2.uptime_s == 5 &&
         h2.link_rx_accepted == 6 && h2.link_rx_bad == 7 && h2.link_rx_bad_session == 8 && h2.link_rx_replay == 9 &&
-        h2.link_heartbeats == 10 && h2.link_model_cmds == 11);
+        h2.link_heartbeats == 10 && h2.link_model_cmds == 11 && h2.fwd_failed == 12 && h2.release_reason == 7);
 
   opl_model_cmd_t c = {3, 0.01f, -2.0f, 15.0f, 1, 0, 65535}, c2;
   n = opl_pack_model_cmd(p, sizeof(p), &c);

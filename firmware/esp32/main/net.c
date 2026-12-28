@@ -1,5 +1,6 @@
 // The transport brings up one network interface; the UDP side is the same for all of them. Nothing here can block the gate
-// task: it only touches two queues, without waiting.
+// task: it only touches queues, without waiting. rx_task sorts datagrams before queueing them, so that traffic from another
+// device cannot push the phone's heartbeats out. The node checks everything again, the HMAC included.
 #include <string.h>
 
 #include "esp_event.h"
@@ -31,10 +32,17 @@
 #endif
 
 #define IN_SLOTS 8
+#define HELLO_SLOTS 2
 #define OUT_SLOTS 12
 
 static const char *TAG = "net";
-static QueueHandle_t in_queue, out_queue;
+typedef struct {
+  net_peer_t peer;
+  uint32_t session;
+} current_t;
+
+static QueueHandle_t in_queue, hello_queue, out_queue, current_queue;
+static current_t current;  // as last given to current_queue; the gate task's copy
 static int sock = -1;
 static uint32_t drops;
 
@@ -66,8 +74,8 @@ static bool transport_start(void) {
   ESP_ERROR_CHECK(esp_wifi_init(&init));
   ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));  // no flash writes while driving: they stall both cores
   wifi_config_t cfg = {.ap = {.ssid = CONFIG_OPL_WIFI_SSID, .password = OPL_WIFI_PASS, .channel = CONFIG_OPL_WIFI_CHANNEL,
-                              .max_connection = 2, .authmode = WIFI_AUTH_WPA2_WPA3_PSK,
-                              .sae_pwe_h2e = WPA3_SAE_PWE_BOTH, .pmf_cfg = {.required = false}}};
+                              .max_connection = 2, .authmode = WIFI_AUTH_WPA3_PSK,
+                              .sae_pwe_h2e = WPA3_SAE_PWE_BOTH, .pmf_cfg = {.required = true}}};  // no forged deauthentication
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &cfg));
   ESP_ERROR_CHECK(esp_wifi_start());
@@ -136,6 +144,20 @@ static bool transport_start(void) {
 }
 #endif
 
+// NULL: not worth the gate task's time.
+static QueueHandle_t sort_datagram(const net_packet_t *p) {
+  const uint8_t *b = p->data;
+  if (p->len < OPL_HEADER_LEN + OPL_TAG_LEN || p->len > OPL_MAX_DATAGRAM || b[0] != 'O' || b[1] != 'L' || b[2] != OPL_VERSION) {
+    return NULL;
+  }
+  if (b[3] == OPL_HELLO) return hello_queue;
+  current_t now;
+  if (xQueuePeek(current_queue, &now, 0) != pdTRUE || now.session == 0) return NULL;
+  const uint32_t session = (uint32_t)b[4] | ((uint32_t)b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
+  if (session != now.session || p->peer.ip != now.peer.ip || p->peer.port != now.peer.port) return NULL;
+  return in_queue;
+}
+
 static void rx_task(void *arg) {
   static net_packet_t p;
   for (;;) {
@@ -149,7 +171,8 @@ static void rx_task(void *arg) {
     p.len = (uint16_t)n;
     p.peer.ip = from.sin_addr.s_addr;
     p.peer.port = from.sin_port;
-    if (xQueueSend(in_queue, &p, 0) != pdTRUE) drops++;
+    QueueHandle_t q = sort_datagram(&p);
+    if (q == NULL || xQueueSend(q, &p, 0) != pdTRUE) drops++;
   }
 }
 
@@ -167,10 +190,12 @@ bool net_start(void) {
   ESP_ERROR_CHECK(esp_event_loop_create_default());
   if (!transport_start()) return false;
   in_queue = xQueueCreate(IN_SLOTS, sizeof(net_packet_t));
+  hello_queue = xQueueCreate(HELLO_SLOTS, sizeof(net_packet_t));
   out_queue = xQueueCreate(OUT_SLOTS, sizeof(net_packet_t));
+  current_queue = xQueueCreate(1, sizeof(current_t));
   sock = socket(AF_INET, SOCK_DGRAM, 0);
   struct sockaddr_in me = {.sin_family = AF_INET, .sin_port = htons(OPL_UDP_PORT), .sin_addr.s_addr = htonl(INADDR_ANY)};
-  if (in_queue == NULL || out_queue == NULL || sock < 0 || bind(sock, (struct sockaddr *)&me, sizeof(me)) != 0) {
+  if (in_queue == NULL || hello_queue == NULL || out_queue == NULL || current_queue == NULL || sock < 0 || bind(sock, (struct sockaddr *)&me, sizeof(me)) != 0) {
     ESP_LOGE(TAG, "cannot open UDP port %d", OPL_UDP_PORT);
     return false;
   }
@@ -180,7 +205,15 @@ bool net_start(void) {
   return true;
 }
 
+void net_set_peer(const net_peer_t *peer, uint32_t session) {
+  if (current_queue == NULL || (session == current.session && peer->ip == current.peer.ip && peer->port == current.peer.port)) return;
+  current.peer = *peer;
+  current.session = session;
+  (void)xQueueOverwrite(current_queue, &current);
+}
+
 bool net_receive(net_packet_t *p) { return in_queue != NULL && xQueueReceive(in_queue, p, 0) == pdTRUE; }
+bool net_receive_hello(net_packet_t *p) { return hello_queue != NULL && xQueueReceive(hello_queue, p, 0) == pdTRUE; }
 
 void net_send(const net_peer_t *peer, const uint8_t *buf, size_t len) {
   static net_packet_t p;  // only the gate task comes here

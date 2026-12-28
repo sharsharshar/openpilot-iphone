@@ -14,6 +14,13 @@
 
 #include "board.h"
 
+// Without this a listen-only controller of these chips still drives dominant error frames (Kconfig of the `driver`
+// component, which main/CMakeLists.txt must keep in the build).
+#if !CONFIG_OPL_CAN_SIMULATED && !CONFIG_TWAI_ERRATA_FIX_LISTEN_ONLY_DOM && \
+    (CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C3)
+#error "CONFIG_TWAI_ERRATA_FIX_LISTEN_ONLY_DOM is missing: listen-only would not be silent on this chip"
+#endif
+
 #define RX_QUEUE 128
 
 static const char *TAG = "can";
@@ -94,7 +101,7 @@ typedef struct {
   bool used, listen_only;
   twai_node_handle_t node;
   volatile bool went_off;
-  int64_t held_until;       // after bus-off
+  int64_t held_until;       // listen-only until then, after bus-off or a stuck transmit
   bool fd_brs;              // the bus has been seen to switch bit rate: transmit FD frames the same way, as panda
   tx_slot_t tx[TX_SLOTS];
 } bus_t;
@@ -186,7 +193,15 @@ static bus_t *bus_of(uint8_t bus) {
   return NULL;
 }
 
-bool can_can_intercept(void) { return bus_of(0) != NULL && bus_of(2) != NULL; }
+static bool has_both(void) { return bus_of(0) != NULL && bus_of(2) != NULL; }
+static bool held(const bus_t *b) { return b->went_off || esp_timer_get_time() < b->held_until; }
+
+// Listen-only because the gate asked for silence does not count: set_silent(false) then makes the controller normal.
+static bool can_take_part(const bus_t *b) {
+  return b != NULL && b->node != NULL && !held(b) && (want_silent || !b->listen_only);
+}
+
+bool can_can_intercept(void) { return can_take_part(bus_of(0)) && can_take_part(bus_of(2)); }
 
 uint8_t can_bus_count(void) {
   uint8_t n = 0;
@@ -196,13 +211,7 @@ uint8_t can_bus_count(void) {
   return n;
 }
 
-static bool listen_only_wanted(const bus_t *b) {
-  bool may_transmit = can_can_intercept();
-#if CONFIG_OPL_CAN_TX_SINGLE_BUS
-  may_transmit = true;
-#endif
-  return want_silent || !may_transmit || esp_timer_get_time() < b->held_until;
-}
+static bool listen_only_wanted(const bus_t *b) { return want_silent || !has_both() || held(b); }
 
 static void apply(bus_t *b) {
   const bool lo = listen_only_wanted(b);
@@ -231,14 +240,11 @@ void can_init(void) {
 #if !SOC_TWAI_SUPPORT_FD
   ESP_LOGW(TAG, "classic CAN only. Never connect this chip to a CAN FD bus unless listen-only: it destroys FD frames");
 #endif
-  if (!can_can_intercept()) {
-    ESP_LOGW(TAG, "buses 0 and 2 are not both there: the relay will not be energised%s",
-#if CONFIG_OPL_CAN_TX_SINGLE_BUS
-             " (bench option: bus 0 may transmit)");
-#else
-             " and every controller stays listen-only");
+  if (!has_both()) ESP_LOGW(TAG, "buses 0 and 2 are not both there: no car mode, every controller stays listen-only");
+#if CONFIG_IDF_TARGET_ESP32C5
+  ESP_LOGE(TAG, "ESP32-C5: listen-only may not be silent on a bus with more than two nodes (IDF-13059). "
+                "Do not connect this board to a car before a bench test with three nodes (README.md)");
 #endif
-  }
 }
 
 void can_set_silent(bool silent) {
@@ -267,7 +273,7 @@ bool can_send(const gate_frame_t *f) {
     return false;
   }
 #endif
-  if (b == NULL || b->node == NULL || b->listen_only) {
+  if (b == NULL || b->node == NULL || b->listen_only || b->went_off) {
     stats.tx_refused_off++;
     return false;
   }
@@ -296,31 +302,35 @@ bool can_send(const gate_frame_t *f) {
 
 bool can_receive(gate_frame_t *f) { return xQueueReceive(rx_queue, f, 0) == pdTRUE; }
 
+static bool stuck(const bus_t *b, int64_t now) {
+  for (int k = 0; k < TX_SLOTS; k++) {
+    if (b->tx[k].busy && now - b->tx[k].at_us > TX_STALE_US) return true;
+  }
+  return false;
+}
+
+// A controller that went bus-off, or has not sent a frame for TX_STALE_US, is remade listen-only (which drops its queue)
+// and held: can_can_intercept() says no until the hold is over.
 bool can_service(void) {
   bool off = false;
   const int64_t now = esp_timer_get_time();
   for (int i = 0; i < SLOTS; i++) {
     bus_t *b = &buses[i];
     if (!b->used) continue;
-    if (b->went_off) {
+    const bool went_off = b->went_off;
+    if (went_off || stuck(b, now)) {
       // Never twai_node_recover: the driver would send what is still queued once the bus is back.
       b->went_off = false;
       off = true;
-      stats.bus_off++;
-      ESP_EARLY_LOGE(TAG, "bus %d off: listen-only for %d ms", b->bus, CONFIG_OPL_BUS_OFF_WAIT_MS);
+      if (went_off) stats.bus_off++;
+      else stats.stale_flushes++;
+      ESP_EARLY_LOGE(TAG, "bus %d %s: listen-only for %d ms", b->bus, went_off ? "off" : "cannot send", CONFIG_OPL_BUS_OFF_WAIT_MS);
       b->held_until = now + CONFIG_OPL_BUS_OFF_WAIT_MS * 1000LL;
       bus_close(b);
       bus_open(b, true);
       continue;
     }
-    for (int k = 0; k < TX_SLOTS; k++) {
-      if (b->tx[k].busy && now - b->tx[k].at_us > TX_STALE_US) {
-        stats.stale_flushes++;
-        bus_close(b);
-        break;
-      }
-    }
-    apply(b);  // also ends the bus-off hold
+    apply(b);  // also ends the hold
   }
   return off;
 }

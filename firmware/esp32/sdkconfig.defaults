@@ -9,3 +9,5 @@ CONFIG_ESP_INT_WDT=y
 CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=y
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+# datagrams lwIP holds for the socket (default 6): room for a burst before net.c sorts it
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=32

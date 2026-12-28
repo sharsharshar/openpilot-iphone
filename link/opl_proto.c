@@ -223,24 +223,26 @@ size_t opl_pack_health(uint8_t *out, size_t cap, const opl_health_t *v) {
   if (cap < OPL_HEALTH_LEN) return 0;
   const bool b[9] = {v->controls_allowed, v->silent, v->relay_intercept, v->heartbeat_lost, v->link_stale,
                      v->estop, v->ignition, v->rx_checks_invalid, v->locked};
-  const uint32_t c[11] = {v->faults, v->tx_sent, v->tx_blocked, v->rx_invalid, v->uptime_s, v->link_rx_accepted,
-                          v->link_rx_bad, v->link_rx_bad_session, v->link_rx_replay, v->link_heartbeats, v->link_model_cmds};
+  const uint32_t c[12] = {v->faults, v->tx_sent, v->tx_blocked, v->rx_invalid, v->uptime_s, v->fwd_failed,
+                          v->link_rx_accepted, v->link_rx_bad, v->link_rx_bad_session, v->link_rx_replay, v->link_heartbeats,
+                          v->link_model_cmds};
   uint16_t flags = 0;
   for (int i = 0; i < 9; i++) flags = (uint16_t)(flags | ((b[i] ? 1u : 0u) << i));
   put16(out, v->mode);
   put16(out + 2, v->param);
   put32(out + 4, (uint32_t)v->alternative_experience);
   put16(out + 8, flags);
-  put16(out + 10, 0);
-  for (int i = 0; i < 11; i++) put32(out + 12 + 4 * i, c[i]);
+  put16(out + 10, v->release_reason);
+  for (int i = 0; i < 12; i++) put32(out + 12 + 4 * i, c[i]);
   return OPL_HEALTH_LEN;
 }
 
 bool opl_unpack_health(const uint8_t *p, size_t len, opl_health_t *out) {
-  if (len != OPL_HEALTH_LEN || (get16(p + 8) >> 9) != 0 || get16(p + 10) != 0) return false;
+  if (len != OPL_HEALTH_LEN || (get16(p + 8) >> 9) != 0) return false;
   const uint16_t flags = get16(p + 8);
-  uint32_t c[11];
-  for (int i = 0; i < 11; i++) c[i] = get32(p + 12 + 4 * i);
+  uint32_t c[12];
+  for (int i = 0; i < 12; i++) c[i] = get32(p + 12 + 4 * i);
+  out->release_reason = get16(p + 10);
   out->mode = get16(p);
   out->param = get16(p + 2);
   out->alternative_experience = (int32_t)get32(p + 4);
@@ -254,8 +256,9 @@ bool opl_unpack_health(const uint8_t *p, size_t len, opl_health_t *out) {
   out->rx_checks_invalid = (flags >> 7) & 1;
   out->locked = (flags >> 8) & 1;
   out->faults = c[0]; out->tx_sent = c[1]; out->tx_blocked = c[2]; out->rx_invalid = c[3]; out->uptime_s = c[4];
-  out->link_rx_accepted = c[5]; out->link_rx_bad = c[6]; out->link_rx_bad_session = c[7]; out->link_rx_replay = c[8];
-  out->link_heartbeats = c[9]; out->link_model_cmds = c[10];
+  out->fwd_failed = c[5];
+  out->link_rx_accepted = c[6]; out->link_rx_bad = c[7]; out->link_rx_bad_session = c[8]; out->link_rx_replay = c[9];
+  out->link_heartbeats = c[10]; out->link_model_cmds = c[11];
   return true;
 }
 

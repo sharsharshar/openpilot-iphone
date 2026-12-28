@@ -34,6 +34,7 @@ step() {
 
 step "vendor equals pinned commit" "$GATE/verify_vendor.sh" "$OPENDBC"
 step "gate rules" "$PY" "$TESTS/test_rules.py"
+step "release rules" "$PY" "$TESTS/test_release.py"
 step "differential against upstream" "$PY" "$TESTS/test_differential.py"
 step "mutation check" "$PY" "$TESTS/mutate.py"
 step "upstream suite on vendored headers, upstream flags" "$PY" "$TESTS/upstream.py" upstream

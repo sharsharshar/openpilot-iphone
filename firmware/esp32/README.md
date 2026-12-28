@@ -1,7 +1,7 @@
 # ESP32 bridge firmware
 
 `firmware/node` and `firmware/gate` with a platform layer for ESP-IDF 5.5.1. The same sources build for esp32, esp32s2,
-esp32s3, esp32c5, esp32c6 and esp32p4.
+esp32s3, esp32c3, esp32c5, esp32c6 and esp32p4.
 
 **Nothing here has run on real hardware.** No ESP32, CAN transceiver, relay, Wi-Fi, USB cable, Mac or iPhone was used.
 See "What was checked" at the end.
@@ -15,23 +15,39 @@ See "What was checked" at the end.
 | esp32 (classic) | 1 | no | no | Wi-Fi | no |
 | esp32s2 | 1 | no | yes | Wi-Fi | no |
 | esp32s3 | 1 | no | yes | Wi-Fi | no |
-| esp32c5 | 2 | yes | no | Wi-Fi, also 5 GHz | two buses, CAN FD |
+| esp32c3 | 1 | no | no | Wi-Fi | no |
+| esp32c5 | 2 | yes | no | Wi-Fi, also 5 GHz | two buses, CAN FD, see the warning below |
 | esp32c6 | 2 | no | no | Wi-Fi | two buses, classic only |
 | esp32p4 | 3 | no | yes | none | three buses, classic only |
 
 From `components/soc/<chip>/include/soc/soc_caps.h` of ESP-IDF 5.5.1 (`SOC_TWAI_CONTROLLER_NUM`, `SOC_TWAI_SUPPORT_FD`,
 `SOC_USB_OTG_SUPPORTED`, `SOC_WIFI_SUPPORTED`).
 
-* **One CAN controller** (classic ESP32, S2, S3): the bridge cannot forward between camera and car. It refuses to energise
-  the relay and keeps the controller listen-only. It can read a car bus, run the link and drive the demo servo.
-  `CONFIG_OPL_CAN_TX_SINGLE_BUS` lets a bench setup transmit on bus 0, still without the relay.
+* **One CAN controller** (classic ESP32, S2, S3, C3): the bridge cannot forward between camera and car. Every car mode is
+  refused (`GATE_ERR_HARDWARE`), the relay is never energised and the controller stays listen-only. It can read a car bus,
+  run the link and drive the demo servo. It cannot transmit on CAN at all.
 * **A classic-only controller on a CAN FD bus** destroys the FD frames with error frames as soon as it is not
   listen-only. Do not connect one to an FD car in a car mode. A CAN FD frame asked of such a chip is refused, counted
   (`fd_refused` in the status line) and logged. The phone gets no echo for it.
 * **External CAN FD controller**: not supported. It would plug into `main/can_bus.c` as another kind of bus (listen-only
   start, send, receive, flush, bus-off report).
-* **esp32c5**: ESP-IDF warns that its listen-only mode may not work with more than two nodes on a bus (IDF-13059).
-  Treat "SILENT" on a C5 as unproven.
+
+## Listen-only
+
+"SILENT" means nothing on the wire only if the controller's listen-only mode does.
+
+* **esp32, s2, s3, c3**: as built by the hardware, a listen-only controller still sends dominant error frames when it sees
+  an error. ESP-IDF's workaround `CONFIG_TWAI_ERRATA_FIX_LISTEN_ONLY_DOM` puts it in the error passive state. Its Kconfig
+  lives in the legacy `driver` component, so `main/CMakeLists.txt` keeps that component in the build (no legacy driver code
+  is linked). `can_bus.c` stops the build without the option, and `tools/test.sh` looks for it in `sdkconfig.h` and in the
+  linked code. Whether it works on a board is not tested.
+* **esp32c5: do not connect it to a car.** ESP-IDF 5.5.1 says its listen-only mode may not work when more than two nodes
+  on a bus acknowledge each other (IDF-13059), and a car bus has many. There is no workaround in this firmware. The build
+  and the boot log warn. Safe without a test: a bench bus of your own. Before any car: a bench bus with three nodes, the C5
+  listen-only, the other two exchanging frames, and errors injected; a scope or analyser must show that the C5 never drives
+  the bus. A transceiver held in its hardware silent mode (for example the S pin of a TJA1051 tied high) cannot drive the
+  bus whatever the chip does, but the firmware does not know about it: use that for reading only, never in a car mode.
+* **esp32c6, p4**: no such erratum is named by ESP-IDF 5.5.1. Not tested either.
 
 ## On a Mac
 
@@ -71,7 +87,8 @@ The protocol is `link/PROTOCOL.md`, UDP port 47800, on both transports. The brid
 address and no router and no DNS server, so that iOS can keep using cellular for everything else.
 
 **Wi-Fi** (default). Join "opl-bridge" on the phone, give the app the address 192.168.4.1 and allow Local Network access.
-WPA2 and WPA3 are both offered. Without a password of 8 to 63 characters no access point starts.
+WPA3 only, with protected management frames, so that nobody can disconnect the phone without the password. Without a
+password of 8 to 63 characters no access point starts. No iPhone has joined it yet.
 
 **USB Ethernet (NCM)**, chips with native USB (S2, S3, P4): `idf.py menuconfig`, transport "USB Ethernet". Plug the phone
 into the native USB port (on S3 boards the one marked USB, not UART). Bridge address 192.168.7.1.
@@ -89,18 +106,18 @@ into the native USB port (on S3 boards the one marked USB, not UART). Bridge add
 
 Default pins. All are options in `menuconfig`; -1 means not connected. Check them against your board's pinout.
 
-| signal | esp32 | esp32s3 (and s2) | esp32c6 | esp32c5 | esp32p4 |
-|---|---|---|---|---|---|
-| relay driver (high = intercept) | 26 | 4 | 18 | 4 | 20 |
-| e-stop input | 27 | 5 | 19 | 5 | 21 |
-| status LED | 2 | 2 | 2 | 6 | 1 |
-| CAN0 TX, car side | 21 | 6 | 20 | 8 | 22 |
-| CAN0 RX, car side | 22 | 7 | 21 | 9 | 23 |
-| CAN2 TX, camera side | none | none | 22 | 10 | 32 |
-| CAN2 RX, camera side | none | none | 23 | 23 | 33 |
-| CAN1 TX / RX, third bus | none | none | none | none | 46 / 47 |
-| demo servo | 25 | 8 | 3 | 24 | 2 |
-| ignition sense (optional) | none | none | none | none | none |
+| signal | esp32 | esp32s3 (and s2) | esp32c3 | esp32c6 | esp32c5 | esp32p4 |
+|---|---|---|---|---|---|---|
+| relay driver (high = intercept) | 26 | 4 | 4 | 10 | 1 | 20 |
+| e-stop input | 27 | 5 | 5 | 19 | 5 | 21 |
+| status LED | 2 | 2 | 10 | 2 | 6 | 1 |
+| CAN0 TX, car side | 21 | 6 | 6 | 20 | 8 | 22 |
+| CAN0 RX, car side | 22 | 7 | 7 | 21 | 9 | 23 |
+| CAN2 TX, camera side | none | none | none | 22 | 10 | 32 |
+| CAN2 RX, camera side | none | none | none | 23 | 23 | 33 |
+| CAN1 TX / RX, third bus | none | none | none | none | none | 46 / 47 |
+| demo servo | 25 | 8 | 3 | 3 | 24 | 2 |
+| ignition sense (optional) | none | none | none | none | none | none |
 
 **CAN transceiver**, one per bus: a 3.3 V part (SN65HVD230, TJA1051T/3 or similar). TXD and RXD to the pins above, CANH
 and CANL to the bus, common ground. Put 10 kOhm from TXD to 3.3 V so the bus stays quiet while the pin floats in reset.
@@ -108,9 +125,28 @@ Many breakout boards have a 120 Ohm resistor across CANH and CANL: remove it on 
 terminated.
 
 **Relay**: its contacts carry CANH and CANL between camera and car (two poles). Not powered must mean connected through.
-Powered means split, with CAN0 on the car side and CAN2 on the camera side. Drive it through a transistor or MOSFET with
-a 10 kOhm pull-down on its input and a flyback diode on the coil. The pin must never drive the coil directly. Sharing
-the camera's plug takes a car-specific harness; the OBD port alone cannot intercept.
+Powered means split, with CAN0 on the car side and CAN2 on the camera side. Parts that are not optional:
+
+* a logic-level N-channel MOSFET (fully on at 3.3 V) as the driver, never the pin on the coil,
+* a 2.2 to 4.7 kOhm pull-down from its gate to ground, so that a pin that floats or is weakly pulled up stays off,
+* a flyback diode across the coil, and the second e-stop contact in series with the coil (below).
+
+The default relay pins, from the pin tables of Espressif's hardware design guidelines (read, not measured):
+
+| chip, GPIO | internal pull at / after reset | notes |
+|---|---|---|
+| esp32 26 | none / none | not a strapping pin |
+| esp32s2 4 | none listed (input enabled at reset) | not a strapping pin |
+| esp32s3 4 | none / none | the table lists a 60 us low glitch at power-up: low is "released" |
+| esp32c3 4 | none | not a strapping pin |
+| esp32c6 10 | none / none | not a strapping pin |
+| esp32c5 1 | none / none | XTAL_32K_N: not on a board with a 32 kHz crystal fitted |
+| esp32p4 20 | none / none | not a strapping pin |
+
+**Bench step, before the relay ever touches a car wire**: relay supply on, scope on the MOSFET gate and a meter across the
+contacts, then power-on, the reset button, a whole `idf.py flash`, a brown-out (lower the 5 V slowly) and unplugging. The
+gate voltage must stay below the MOSFET's threshold and the contacts must not move. Repeat with your own board: a devkit
+may have an LED or another part on the pin.
 
 **E-stop**: a latching mushroom button with two normally closed contacts.
 
@@ -141,31 +177,45 @@ own 5 V, with a common ground. This works on a locked build.
 
 ## What the firmware does for safety
 
-| | |
-|---|---|
-| Boot and reset | Relay pin low first thing. The external pull-down covers the time before that |
-| Gate task | Highest priority, pinned to core 1 on dual-core chips; radio and network stack on core 0. Runs every 1 ms |
-| Network | Separate tasks and two queues. The gate task never waits for them |
-| Hardware watchdog | RTC watchdog, 200 ms, fed only at the end of a gate pass; resets the whole chip |
-| Panic | A wrapper drops the relay pin before the panic handler prints, then the chip reboots |
-| Brown-out | ESP-IDF's detector resets the chip. The relay coil should drop by itself |
-| CAN | Listen-only until the gate says otherwise. Every mode change remakes the controller, so nothing queued survives |
-| Stuck transmit | A frame not sent within 100 ms is dropped with the whole queue, not sent late |
-| Bus-off | No automatic recovery. Gate to SILENT, listen-only for 1 s, then the phone has to set the mode again |
-| Updates | One application slot, no OTA |
+"Ran" says where the row's behaviour was executed. host: `tests/`, the real platform files, node and gate against stubs and
+a model of the controllers, relay and car. QEMU: the esp32 firmware in the emulator, with a simulated car instead of CAN.
+"Compiled" means exactly that. **No row ran on hardware.**
+
+| | | ran |
+|---|---|---|
+| Boot and reset | Relay pin low first thing. The external pull-down covers the time before that | host; pin states at reset never observed |
+| Gate task | Highest priority, pinned to core 1 on dual-core chips; radio and network stack on core 0. Runs every 1 ms | compiled; priority and core not checked |
+| Network | Separate tasks and queues; the gate task never waits for them | host, QEMU; Wi-Fi and USB compiled |
+| Junk on the network | Only HELLOs (2 slots) and datagrams with the session number from the phone's address and port (8 slots) reach the gate task | host; not against a real radio or lwIP's own queue |
+| Listen-only | Until the gate says otherwise; erratum workaround on esp32, s2, s3, c3 | host model of the mode; the workaround only compiled |
+| Mode change | Every change remakes the controller, so nothing queued survives | host |
+| A relay the chip cannot back | `can_intercept`: no car mode, and release, unless buses 0 and 2 both exist, run and are not held | host |
+| Bus-off | No automatic recovery. Relay released, listen-only and no car mode for 1 s, then the phone has to set the mode again | host |
+| Stuck transmit | A frame not sent within 100 ms is dropped with the whole queue and treated as bus-off. A full queue releases sooner | host |
+| Dead receive, relay that does not open, no CAN_TX | The gate's rules (`firmware/gate/gate.h`) release the relay | host |
+| Phone gone | Controls off after 300 ms, relay released after 1 s | host, QEMU |
+| Hardware watchdog | RTC watchdog, 200 ms, fed only at the end of a gate pass; resets the whole chip | compiled; the host test only counts feeds |
+| Panic | A wrapper drops the relay pin before the panic handler prints, then the chip reboots | QEMU (simulated relay); the pin write compiled |
+| Brown-out | ESP-IDF's detector resets the chip. The relay coil should drop by itself | never run |
+| Updates | One application slot, no OTA | |
 
 Weak points: one chip holds Wi-Fi, key and safety code with no memory protection (`firmware/gate/PANDA_PARITY.md`). The
-relay is not read back. A software watchdog cannot help if the relay or its driver sticks.
+relay is not read back: one that does not open is noticed only from frames arriving on both sides, one that does not close
+again is not noticed. A software watchdog cannot help if the relay or its driver sticks. Whoever has the Wi-Fi password and
+can sniff and forge the phone's address can still crowd out its heartbeats; controls then drop.
 
 ## Tests
 
+    tests/run_tests.sh               # host test of the platform layer, a C compiler only
+    python3 tests/mutate.py /tmp/m   # breaks platform rules one at a time; the host test must notice each
     . ~/esp/esp-idf/export.sh        # plus qemu-system-xtensa: python $IDF_PATH/tools/idf_tools.py install qemu-xtensa
     tools/test.sh /tmp/fw PY=<python of firmware/sim> OPENDBC=<pinned clone>
 
-* Builds every chip, and checks that car transmit without a key is refused.
+* `tools/test.sh` runs the two host tests, builds every chip, and checks that car transmit without a key and a build
+  without the listen-only workaround are refused.
 * Self-test (`CONFIG_OPL_SELFTEST`): 24 scripted drives of 5 s each (CAN from a simulated car, protocol datagrams,
-  losses, replays, e-stop, stalls) through node and gate on the emulated Xtensa CPU. Every output goes into a hash per
-  step, compared with the same script run natively.
+  losses, replays, e-stop, stalls, a platform that cannot intercept or queue, a bus going quiet) through node and gate on
+  the emulated Xtensa CPU. Every output goes into a hash per step, compared with the same script run natively.
 * End to end: the normal firmware in QEMU, with a simulated car inside and QEMU's Ethernet instead of Wi-Fi, driven over
   UDP by `firmware/sim/phone.py`.
 
@@ -173,15 +223,22 @@ relay is not read back. A software watchdog cannot help if the relay or its driv
 
 Run on Linux with QEMU 9.0.0 (Espressif build):
 
+* Host test: bus-off and dead receive on either side, stuck transmit on either side, relay that does not open, no CAN_TX,
+  phone death, app restart, junk flood, one controller.
 * Self-test on esp32 and esp32s3, car modes allowed, and on esp32 locked: no step differs from the native run.
-* End to end on esp32: engage, drive, phone killed, gate task hung, panic.
+* End to end on esp32: engage, drive, phone killed, gate task hung (up to the reset), panic and the boot after it.
 
-Compiled only: everything that touches hardware. That is the CAN driver code (QEMU has no TWAI, a build with it crashes
-there), Wi-Fi, USB NCM, DHCP, servo, LED, e-stop, relay pin, and every chip other than esp32 and esp32s3.
+Compiled only: everything that touches hardware, on every chip. The CAN driver calls (QEMU has no TWAI, a build with them
+crashes there), Wi-Fi, USB NCM, DHCP, servo, LED, e-stop, relay pin. The host test runs `can_bus.c` against stubs that
+assume how ESP-IDF's driver behaves.
 
 Not tested at all:
 
 * The RTC watchdog. QEMU did not act on it: the hung gate task was caught by ESP-IDF's task watchdog after 5 s. On a
   board, check this first: halt the gate task and see the reset within 200 ms.
+* The boot after the task watchdog reset in the end to end run. With a phone session before the hang, the emulated chip
+  crashed in `esp_timer` start-up or stalled in the bootloader every time with these sources, and came back with the
+  previous ones. It came back after a hang with no phone, and after a panic. The cause is not known; that QEMU does not
+  reset every peripheral on a software reset is a guess. On a board, check that it boots again after each kind of reset.
 * Timing. QEMU's cycle counts and delays say nothing about the chip.
-* Bus-off handling, remaking the CAN controller, brown-out, pin states during reset.
+* Real bus-off, stuck transmit and listen-only behaviour, the errata workarounds, brown-out, pin states during reset.

@@ -31,8 +31,8 @@ bool node_on_datagram(node_t *n, const uint8_t *buf, size_t len);
 void node_on_can_rx(node_t *n, const gate_frame_t *f);
 void node_poll(node_t *n);                                               // call every 1..20 ms
 
-// Optional and stricter than panda. us > 0: with the relay intercepting and no accepted heartbeat for us microseconds,
-// go to SILENT, which releases the relay. 0 (the default) leaves that to the gate's heartbeat timeout, as panda.
+// Optional and stricter than panda. us > 0: with the relay intercepting and no accepted heartbeat sent within the last us
+// microseconds, go to SILENT, which releases the relay. 0 (the default) leaves that to the gate's own release rules.
 void node_set_link_release_us(node_t *n, uint32_t us);
 
 typedef struct {

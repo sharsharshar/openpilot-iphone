@@ -22,13 +22,16 @@ static uint32_t rng, hash, randoms;
 static node_t *node;
 static car_t car;
 static bool relay;
+// scripted platform faults, each until the given step
+static uint32_t step_now, unable_until, full_until, deaf_until;
+static uint8_t deaf_bus;
 static struct {
   uint32_t session, seq, nonce;
   int curvature;  // last raw value sent
 } phone;
 static struct {
   uint32_t ops, can_rx, can_tx_asked, car_frames, forwards, relay_changes, datagrams_in, accepted, datagrams_out, allowed,
-      blocked, controls_steps, relay_steps, faults_seen, estops;
+      blocked, controls_steps, relay_steps, faults_seen, estops, released_for;
 } n;
 static uint32_t (*clock_fn)(void);
 static uint32_t tick_n, tick_max, rx_n, rx_max;
@@ -59,7 +62,12 @@ static void flip_bit(uint8_t *buf, uint32_t len) {
 static uint32_t h_now(void *c) { return (uint32_t)now; }
 static uint64_t h_now64(void *c) { return now; }
 static uint32_t h_random(void *c) { return 0x1000U + 7U * ++randoms; }
+static bool h_intercept(void *c) { return step_now >= unable_until; }
 static bool h_send(void *c, const gate_frame_t *f) {
+  if (step_now < full_until) {
+    mix32('X');
+    return false;
+  }
   mix32('C');
   mix32(f->addr);
   mix32((uint32_t)f->bus | ((uint32_t)f->len << 8) | ((uint32_t)f->fd << 16) | ((uint32_t)f->extended << 17));
@@ -86,7 +94,7 @@ static void h_model(void *c, const opl_model_cmd_t *m) {
   mix(&m->v_ego_used, 4);
   mix32(m->frame_id);
 }
-static const node_hal_t HAL = {{h_now, h_send, h_relay, h_silent}, h_now64, h_random, h_datagram, h_model};
+static const node_hal_t HAL = {{h_now, h_send, h_relay, h_silent, h_intercept}, h_now64, h_random, h_datagram, h_model};
 
 static uint8_t dgram[OPL_MAX_DATAGRAM];
 static uint8_t old_dgram[OPL_MAX_DATAGRAM];
@@ -233,6 +241,7 @@ static void send_model(void) {
 }
 
 static void car_to_bridge(const gate_frame_t *f, uint8_t bus) {
+  if (step_now < deaf_until && bus == deaf_bus) return;
   gate_frame_t g = *f;
   g.bus = bus;
   mix32('F');
@@ -271,10 +280,11 @@ static void mix_status(void) {
         (s.estop << 5) | (s.ignition << 6) | (s.rx_checks_invalid << 7) | (s.locked << 8));
   const uint32_t v[] = {s.faults, s.tx_sent, s.tx_blocked, s.rx_invalid, s.uptime_s, i.session, i.rx_accepted, i.rx_bad,
                         i.rx_bad_session, i.rx_replay, i.heartbeats, i.model_cmds, i.takeovers, i.stale, i.rate_dropped,
-                        i.can_rx_dropped, i.tx_queue_full, i.link_releases};
+                        i.can_rx_dropped, i.tx_queue_full, i.link_releases, s.release_reason, s.fwd_failed};
   for (size_t k = 0; k < sizeof(v) / sizeof(v[0]); k++) mix32(v[k]);
   n.controls_steps += s.controls_allowed;
   n.relay_steps += s.relay_intercept;
+  n.released_for |= 1U << s.release_reason;
 }
 
 static void scenario(uint32_t sc) {
@@ -283,6 +293,7 @@ static void scenario(uint32_t sc) {
   randoms = 0;
   relay = false;
   old_len = 0;
+  step_now = unable_until = full_until = deaf_until = 0;
   memset(&phone, 0, sizeof(phone));
   phone.nonce = 100;
   phone.curvature = 1000;
@@ -297,6 +308,7 @@ static void scenario(uint32_t sc) {
 
   for (uint32_t step = 0; step < STEPS; step++) {
     now += STEP_US + (one_in(20) ? rnd(2000) : 0);
+    step_now = step;
     car_step(&car, now, from_wire, NULL);
     if (step == 20) set_safety(FORD, 0);
     if (step == 330) car_set_cruise(&car, true);
@@ -315,6 +327,12 @@ static void scenario(uint32_t sc) {
       }
       if (one_in(1200)) hello();
       if (one_in(800)) quiet_until = step + rnd(1300);
+      if (one_in(900)) unable_until = step + rnd(100);
+      if (one_in(900)) full_until = step + rnd(40);
+      if (one_in(900)) {
+        deaf_until = step + rnd(200);
+        deaf_bus = one_in(2) ? 0 : 2;
+      }
       if (one_in(900)) {
         estop = true;
         n.estops++;
@@ -381,9 +399,10 @@ void selftest_run(uint32_t (*cycles)(void)) {
   for (uint32_t sc = 0; sc < SCENARIOS; sc++) scenario(sc);
   printf("ST total steps=%" PRIu32 " can_rx=%" PRIu32 " can_tx_asked=%" PRIu32 " tx_allowed=%" PRIu32 " tx_blocked=%" PRIu32
          " forwards=%" PRIu32 " relay_changes=%" PRIu32 " controls_steps=%" PRIu32 " relay_steps=%" PRIu32 " datagrams_in=%" PRIu32
-         " accepted=%" PRIu32 " datagrams_out=%" PRIu32 " estops=%" PRIu32 " fault_bits=%" PRIu32 " hash=%08" PRIx32 "\n",
+         " accepted=%" PRIu32 " datagrams_out=%" PRIu32 " estops=%" PRIu32 " fault_bits=%" PRIu32 " release_reasons=%" PRIx32
+         " hash=%08" PRIx32 "\n",
          n.ops, n.can_rx, n.can_tx_asked, n.allowed, n.blocked, n.forwards, n.relay_changes, n.controls_steps, n.relay_steps,
-         n.datagrams_in, n.accepted, n.datagrams_out, n.estops, n.faults_seen, hash);
+         n.datagrams_in, n.accepted, n.datagrams_out, n.estops, n.faults_seen, n.released_for, hash);
   if (clock_fn && tick_n && rx_n) {
     printf("TIMING node_poll cycles avg=%" PRIu32 " max=%" PRIu32 " node_on_can_rx avg=%" PRIu32 " max=%" PRIu32 " node_bytes=%u\n",
            (uint32_t)(tick_sum / tick_n), tick_max, (uint32_t)(rx_sum / rx_n), rx_max, (unsigned)node_size());

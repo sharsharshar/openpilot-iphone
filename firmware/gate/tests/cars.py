@@ -142,6 +142,6 @@ def engaged(g, car: Car, s: dict):
   """Ignition on, car mode, driving, cruise engaged."""
   g.lib.gate_set_ignition_line(True)
   g.tick()
-  assert g.lib.gate_set_mode(car.mode, car.param) == 0
+  assert g.set_mode(car.mode, car.param) == 0
   drive(g, car, s, 20, False, heartbeat=False)
   drive(g, car, s, 3, True)

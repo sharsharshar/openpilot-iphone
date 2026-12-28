@@ -2,7 +2,7 @@
 """A process that plays the phone: the app's link core (link/opl_client.c) and opendbc's own Ford CarState and CarController.
 Desired curvature and acceleration come from a sine or from the recorded model outputs parsed by core/opcore.c.
 
-Commands on stdin: hang, unhang (the pipeline stops, the link stays), stats, quit."""
+Commands on stdin: hang, unhang (the pipeline stops, the link stays), mute, unmute (no CAN_TX), stats, quit."""
 import argparse
 import math
 import os
@@ -35,7 +35,8 @@ typedef struct { uint32_t phone_nonce, session, capabilities; uint8_t can_bus_co
 typedef struct {
   uint16_t mode, param; int32_t alternative_experience;
   bool controls_allowed, silent, relay_intercept, heartbeat_lost, link_stale, estop, ignition, rx_checks_invalid, locked;
-  uint32_t faults, tx_sent, tx_blocked, rx_invalid, uptime_s;
+  uint16_t release_reason;
+  uint32_t faults, tx_sent, tx_blocked, rx_invalid, uptime_s, fwd_failed;
   uint32_t link_rx_accepted, link_rx_bad, link_rx_bad_session, link_rx_replay, link_heartbeats, link_model_cmds;
 } opl_health_t;
 typedef struct { uint32_t frame_id; float desired_curvature, desired_accel, v_ego_used; uint8_t should_stop, valid; uint16_t age_ms; } opl_model_cmd_t;
@@ -166,7 +167,7 @@ class Phone:
         h = ev.health
         now = (h.mode, h.controls_allowed, h.relay_intercept, h.silent)
         if self.health is None or now != (self.health.mode, self.health.controls_allowed, self.health.relay_intercept, self.health.silent):
-          self.log(f"health mode={h.mode} controls={int(h.controls_allowed)} relay={int(h.relay_intercept)}")
+          self.log(f"health mode={h.mode} controls={int(h.controls_allowed)} relay={int(h.relay_intercept)} reason={h.release_reason}")
         self.health = ffi.new("opl_health_t *", h)[0]
         if h.mode == SAFETY_FORD:
           self.mode_confirmed = True
@@ -218,8 +219,9 @@ class Phone:
       self.flush()  # the link answers, the pipeline does not
       return
 
+    # the gate refuses a car mode until it has a fresh heartbeat, so wait for HEALTH to say that it has one
     if self.connected and self.set_mode and (self.resume or not self.mode_confirmed) and now_us() >= self.next_set_us \
-       and (self.health is None or self.health.mode != SAFETY_FORD):
+       and self.health is not None and not self.health.link_stale and self.health.mode != SAFETY_FORD:
       s = ffi.new("opl_set_safety_t *", [SAFETY_FORD, self.CP.safetyConfigs[-1].safetyParam, 0])
       self._send(self.lib.opl_client_set_safety(self.client, now_us(), s, self.out, 1472))
       self.next_set_us = now_us() + 500_000
@@ -252,7 +254,7 @@ class Phone:
               "steer_rejected": self.verdict.get((STEER, "rejected"), 0), "tx": c.tx, "rx": c.rx_accepted,
               "rx_dropped": c.rx_dropped, "heartbeats": c.heartbeats_sent, "connected": int(self.connected)}
     if self.health is not None:
-      fields.update(mode=self.health.mode, rx_bad=self.health.link_rx_bad, rx_bad_session=self.health.link_rx_bad_session,
+      fields.update(release_reason=self.health.release_reason, fwd_failed=self.health.fwd_failed, mode=self.health.mode, rx_bad=self.health.link_rx_bad, rx_bad_session=self.health.link_rx_bad_session,
                     rx_replay=self.health.link_rx_replay)
     return " ".join(f"{k}={v}" for k, v in fields.items())
 
@@ -282,6 +284,9 @@ def main():
         break
       if line in ("hang", "unhang"):
         ph.hung = line == "hang"
+        ph.log(f"did {line}")
+      elif line in ("mute", "unmute"):   # heartbeats go on, CAN_TX stops: the code that builds car frames has died
+        ph.send_control = line == "unmute"
         ph.log(f"did {line}")
       elif line == "stats":
         ph.log("stats " + ph.stats())

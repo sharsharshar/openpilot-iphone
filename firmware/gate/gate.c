@@ -20,6 +20,12 @@ _Static_assert(sizeof(1.0) == sizeof(float), "build gate.c with -fsingle-precisi
 #define GATE_1HZ_US 1000000U
 #define GATE_HEARTBEAT_IGNITION_CNT_ON 5U  // seconds, as panda
 #define GATE_HEARTBEAT_IGNITION_CNT_OFF 2U
+#define GATE_HEARD_SLOTS 64U               // frames remembered for the joined wire check: 5 ms of two full classic buses
+
+typedef struct {
+  uint32_t hash, addr, us;
+  uint8_t side;                            // 1: bus 0, 2: bus 2, 0: empty
+} heard_t;
 
 static struct {
   gate_hal_t hal;
@@ -28,6 +34,13 @@ static struct {
   bool heartbeat_fresh, heartbeat_lost, estop_pressed, estop_latched, ignition_line;
   uint32_t last_tick_us, last_1hz_us, last_heartbeat_us;
   uint32_t heartbeat_counter, faults, tx_sent, tx_blocked, rx_invalid, uptime_s;
+  uint32_t fwd_failed;
+  uint16_t release_reason;
+  // while the relay intercepts
+  uint32_t closed_us, host_us, rx_us[2], fwd_fail_run[3];   // rx_us: bus 0, bus 2
+  heard_t heard[GATE_HEARD_SLOTS];
+  struct { uint32_t us, addr; } match[GATE_ECHO_COUNT];
+  uint32_t heard_next, match_next, matches;
   // what the safety state held when the gate last left it, to catch writes from elsewhere
   bool controls_shadow;
   uint16_t mode_shadow;
@@ -51,8 +64,20 @@ static bool state_untouched(void) {
          (safety_a.setup.current_safety_mode == g.mode_shadow) && (safety_b.setup.current_safety_mode == g.mode_shadow);
 }
 
-// the only way the safety mode changes
-static void apply_mode(uint16_t mode, uint16_t param) {
+// called just before the relay closes
+static void start_intercept_clocks(void) {
+  const uint32_t now = g.hal.now_us(g.ctx);
+  g.closed_us = now;
+  g.host_us = now;
+  g.rx_us[0] = now;
+  g.rx_us[1] = now;
+  (void)memset(g.fwd_fail_run, 0, sizeof(g.fwd_fail_run));
+  (void)memset(g.heard, 0, sizeof(g.heard));
+  g.matches = 0U;
+}
+
+// the only way the safety mode changes. reason: recorded if this releases the relay. False: can_intercept said no.
+static bool apply_mode(uint16_t mode, uint16_t param, uint16_t reason) {
   uint16_t applied = mode;
   if (set_safety_hooks(applied, param) == -1) {
     applied = SAFETY_SILENT;
@@ -65,15 +90,18 @@ static void apply_mode(uint16_t mode, uint16_t param) {
 
   const bool car = is_car_mode(applied);
   g.silent = applied == SAFETY_SILENT;
-  g.relay = car;
+  // panda also restarts the heartbeat count here. Not done: only a heartbeat may keep the relay closed.
   if (car) {
-    g.heartbeat_counter = 0U;
     g.heartbeat_lost = false;
   }
 
   // Leaving a car mode, the relay releases before the controllers go quiet; entering, they are live before it takes over.
   // The pass through set_silent(true) discards anything still queued, as panda's can_init_all does.
   if (!car) {
+    if (g.relay) {
+      g.release_reason = reason;
+      g.relay = false;
+    }
     g.hal.set_relay(g.ctx, false);
   }
   g.hal.set_silent(g.ctx, true);
@@ -81,16 +109,45 @@ static void apply_mode(uint16_t mode, uint16_t param) {
     g.hal.set_silent(g.ctx, false);
   }
   if (car) {
+    // asked again here: opening the controllers may have shown that one of them is not there
+    if (!g.hal.can_intercept(g.ctx)) {
+      (void)apply_mode(SAFETY_SILENT, 0U, GATE_REL_HARDWARE);
+      return false;
+    }
+    if (!g.relay) {
+      start_intercept_clocks();
+      g.relay = true;
+    }
     g.hal.set_relay(g.ctx, true);
   }
   snapshot();
+  return true;
 }
 
 static void latch_fault(uint32_t fault) {
   if ((g.faults & fault) == 0U) {
     g.faults |= fault;
     safety_heartbeat(false);
-    apply_mode(SAFETY_SILENT, 0U);
+    (void)apply_mode(SAFETY_SILENT, 0U, GATE_REL_FAULT);
+  }
+}
+
+static void release(uint16_t reason) {
+  (void)apply_mode(SAFETY_SILENT, 0U, reason);
+}
+
+// a limit of 0 turns its rule off
+static bool reached(uint32_t value, uint32_t limit) {
+  return (limit != 0U) && (value >= limit);
+}
+
+// the reasons to stop intercepting that show up as time passing
+static void check_intercept(uint32_t now) {
+  if (g.relay && (reached(now - g.rx_us[0], GATE_BUS_QUIET_US) || reached(now - g.rx_us[1], GATE_BUS_QUIET_US))) {
+    release(GATE_REL_BUS_QUIET);
+  }
+  if (g.relay && reached(now - g.host_us, GATE_HOST_QUIET_US)) {
+    release(GATE_REL_HOST_QUIET);
   }
 }
 
@@ -130,6 +187,7 @@ static bool enter(uint32_t *now) {
     g.heartbeat_fresh = false;
   }
   drop_controls_if_link_stale();
+  check_intercept(*now);
   return true;
 }
 
@@ -172,6 +230,62 @@ static void from_packet(const CANPacket_t *p, uint8_t bus, gate_frame_t *f) {
   (void)memcpy(f->data, p->data, f->len);
 }
 
+// FNV-1a over everything that makes two frames the same frame
+static uint32_t frame_hash(const gate_frame_t *f) {
+  const uint8_t head[7] = {(uint8_t)f->addr, (uint8_t)(f->addr >> 8), (uint8_t)(f->addr >> 16), (uint8_t)(f->addr >> 24),
+                           f->extended ? 1U : 0U, f->fd ? 1U : 0U, f->len};
+  uint32_t h = 2166136261U;
+  for (uint32_t i = 0U; i < sizeof(head); i++) {
+    h = (h ^ head[i]) * 16777619U;
+  }
+  for (uint32_t i = 0U; i < f->len; i++) {
+    h = (h ^ f->data[i]) * 16777619U;
+  }
+  return h;
+}
+
+// True when the received frames show that bus 0 and bus 2 are still one pair of wires. f: valid, bus 0 or 2, relay closed.
+static bool wires_joined(const gate_frame_t *f, uint32_t now) {
+  if ((now - g.closed_us) < GATE_SPLIT_GRACE_US) {
+    return false;
+  }
+  const uint8_t side = (f->bus == 0U) ? 1U : 2U;
+  const uint32_t hash = frame_hash(f);
+  bool found = false;
+  for (uint32_t i = 0U; (i < GATE_HEARD_SLOTS) && !found; i++) {
+    heard_t *h = &g.heard[i];
+    if ((h->side != 0U) && (h->side != side) && (h->hash == hash) && ((now - h->us) < GATE_ECHO_US)) {
+      h->side = 0U;   // one frame answers for one frame
+      found = true;
+    }
+  }
+  if (!found) {
+    g.heard[g.heard_next] = (heard_t){.hash = hash, .addr = f->addr, .us = now, .side = side};
+    g.heard_next = (g.heard_next + 1U) % GATE_HEARD_SLOTS;
+    return false;
+  }
+
+  g.match[g.match_next].us = now;
+  g.match[g.match_next].addr = f->addr;
+  g.match_next = (g.match_next + 1U) % GATE_ECHO_COUNT;
+  if (g.matches < GATE_ECHO_COUNT) {
+    g.matches++;
+  }
+  // the oldest of the last GATE_ECHO_COUNT matches is at match_next
+  if ((g.matches < GATE_ECHO_COUNT) || ((now - g.match[g.match_next].us) >= GATE_ECHO_SPAN_US)) {
+    return false;
+  }
+  uint32_t ids = 0U;
+  for (uint32_t i = 0U; i < GATE_ECHO_COUNT; i++) {
+    bool seen = false;
+    for (uint32_t j = 0U; j < i; j++) {
+      seen = seen || (g.match[j].addr == g.match[i].addr);
+    }
+    ids += seen ? 0U : 1U;
+  }
+  return ids >= GATE_ECHO_ADDRS;
+}
+
 void gate_init(const gate_hal_t *hal, void *ctx) {
   (void)memset(&g, 0, sizeof(g));
   g.silent = true;
@@ -179,7 +293,8 @@ void gate_init(const gate_hal_t *hal, void *ctx) {
   if (hal != NULL) {
     g.hal = *hal;
   }
-  if ((g.hal.now_us == NULL) || (g.hal.can_send == NULL) || (g.hal.set_relay == NULL) || (g.hal.set_silent == NULL)) {
+  if ((g.hal.now_us == NULL) || (g.hal.can_send == NULL) || (g.hal.set_relay == NULL) || (g.hal.set_silent == NULL) ||
+      (g.hal.can_intercept == NULL)) {
     g.faults = GATE_FAULT_INTERNAL;
     if (g.hal.set_relay != NULL) {
       g.hal.set_relay(ctx, false);
@@ -202,7 +317,7 @@ void gate_init(const gate_hal_t *hal, void *ctx) {
   const uint32_t now = g.hal.now_us(g.ctx);
   g.last_tick_us = now;
   g.last_1hz_us = now - GATE_1HZ_US;  // the first tick does the 1 Hz work, as panda's does
-  apply_mode(SAFETY_SILENT, 0U);
+  (void)apply_mode(SAFETY_SILENT, 0U, GATE_REL_NONE);
 }
 
 // panda main.c tick_handler, the 1 Hz part, in its order
@@ -220,8 +335,9 @@ static void tick_1hz(void) {
       g.heartbeat_lost = true;
     }
     safety_heartbeat(false);
+    g.heartbeat_fresh = false;
     if (safety_a.setup.current_safety_mode != SAFETY_SILENT) {
-      apply_mode(SAFETY_SILENT, 0U);
+      release(GATE_REL_HEARTBEAT);
     }
   }
 
@@ -241,6 +357,9 @@ void gate_tick(void) {
     return;
   }
   g.last_tick_us = now;
+  if (g.relay && !g.hal.can_intercept(g.ctx)) {
+    release(GATE_REL_HARDWARE);
+  }
   if ((now - g.last_1hz_us) >= GATE_1HZ_US) {
     g.last_1hz_us += GATE_1HZ_US;
     if ((now - g.last_1hz_us) >= GATE_1HZ_US) {
@@ -260,6 +379,12 @@ void gate_on_can_rx(const gate_frame_t *f) {
     g.rx_invalid++;
     return;
   }
+  if (f->bus != 1U) {
+    g.rx_us[f->bus / 2U] = now;
+    if (g.relay && wires_joined(f, now)) {
+      latch_fault(GATE_FAULT_RELAY_MALFUNCTION);
+    }
+  }
   CANPacket_t pkt;
   to_packet(f, &pkt);
 
@@ -271,7 +396,15 @@ void gate_on_can_rx(const gate_frame_t *f) {
   if ((fwd_bus >= 0) && !g.silent) {
     gate_frame_t out;
     from_packet(&pkt, (uint8_t)fwd_bus, &out);
-    (void)g.hal.can_send(g.ctx, &out);
+    if (g.hal.can_send(g.ctx, &out)) {
+      g.fwd_fail_run[fwd_bus] = 0U;
+    } else {
+      g.fwd_failed++;
+      g.fwd_fail_run[fwd_bus]++;
+      if (g.relay && reached(g.fwd_fail_run[fwd_bus], GATE_FWD_FAIL_MAX)) {
+        release(GATE_REL_FWD_FAIL);
+      }
+    }
   }
 
   ignition_can_hook(&pkt);
@@ -305,21 +438,23 @@ gate_tx_t gate_can_tx(const gate_frame_t *f) {
   if (!g.hal.can_send(g.ctx, &out)) {
     return GATE_TX_QUEUE_FULL;
   }
+  g.host_us = now;
   g.tx_sent++;
   return GATE_TX_SENT;
 }
 
 // panda main_comms.h 0xf3
-void gate_heartbeat(bool engaged) {
+void gate_heartbeat(bool engaged, uint32_t age_us) {
   uint32_t now;
   if (!enter(&now)) {
     return;
   }
-  g.last_heartbeat_us = now;
-  g.heartbeat_fresh = true;
+  g.last_heartbeat_us = now - age_us;
+  g.heartbeat_fresh = age_us < GATE_LINK_STALE_US;
   g.heartbeat_counter = 0U;
   g.heartbeat_lost = false;
   safety_heartbeat(engaged);
+  drop_controls_if_link_stale();
 }
 
 // panda main_comms.h 0xdc
@@ -342,13 +477,26 @@ gate_err_t gate_set_mode(uint16_t mode, uint16_t param) {
     err = GATE_ERR_MODE;
   } else if ((GATE_CAR_TX_ENABLED == 0) && is_car_mode(mode)) {
     err = GATE_ERR_LOCKED;
+  } else if (is_car_mode(mode) && !g.hal.can_intercept(g.ctx)) {
+    err = GATE_ERR_HARDWARE;
+  } else if (is_car_mode(mode) && !g.heartbeat_fresh) {
+    err = GATE_ERR_HEARTBEAT;
   } else {
     // allowed to try
   }
 
   // a refused request ends in SILENT, as panda does for a mode it does not have
-  apply_mode((err == GATE_OK) ? mode : SAFETY_SILENT, (err == GATE_OK) ? param : 0U);
-  if ((err == GATE_OK) && (safety_a.setup.current_safety_mode != mode)) {
+  uint16_t reason = GATE_REL_HOST;
+  if (err == GATE_ERR_HARDWARE) {
+    reason = GATE_REL_HARDWARE;
+  } else if (err == GATE_ERR_HEARTBEAT) {
+    reason = GATE_REL_HEARTBEAT;
+  } else {
+    // asked for
+  }
+  if (!apply_mode((err == GATE_OK) ? mode : SAFETY_SILENT, (err == GATE_OK) ? param : 0U, reason)) {
+    err = GATE_ERR_HARDWARE;
+  } else if ((err == GATE_OK) && (safety_a.setup.current_safety_mode != mode)) {
     err = GATE_ERR_MODE;
   }
   if ((err == GATE_OK) && !g.estop_pressed) {
@@ -385,8 +533,9 @@ void gate_set_estop(bool pressed) {
   if (pressed) {
     g.estop_latched = true;
     safety_heartbeat(false);
+    g.heartbeat_fresh = false;   // a car mode needs a heartbeat from after the button
     if (!g.silent) {
-      apply_mode(SAFETY_SILENT, 0U);
+      release(GATE_REL_ESTOP);
     }
   }
 }
@@ -413,4 +562,6 @@ void gate_get_status(gate_status_t *out) {
   out->tx_blocked = g.tx_blocked;
   out->rx_invalid = g.rx_invalid;
   out->uptime_s = g.uptime_s;
+  out->fwd_failed = g.fwd_failed;
+  out->release_reason = g.release_reason;
 }

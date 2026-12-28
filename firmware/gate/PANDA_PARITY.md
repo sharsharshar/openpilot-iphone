@@ -20,7 +20,7 @@ Status: **same**, **stricter**, **n/a** (not applicable on ESP32), **MISSING** (
 | ELM327: diagnostics, OBD multiplexing | main.c:59-73 | never selectable | stricter |
 | ALLOUTPUT (debug builds) | main_comms.h:237 | never selectable, `ALLOW_DEBUG` does not compile | stricter |
 | Debug-only car modes (MG, PSA, BYD, ...) and debug-only params | safety.h registry, mode headers | not in the build | same as a panda release build |
-| Car mode: relay intercepts, heartbeat count and `heartbeat_lost` reset | main.c:74-80 | same. Also refused unless built with `GATE_CAR_TX_ENABLED` | stricter |
+| Car mode: relay intercepts, heartbeat count and `heartbeat_lost` reset | main.c:74-80 | `heartbeat_lost` reset. The count is not: only a heartbeat restarts it. Refused unless built with `GATE_CAR_TX_ENABLED`, unless `can_intercept` says yes (`GATE_ERR_HARDWARE`), and without a heartbeat younger than 300 ms (`GATE_ERR_HEARTBEAT`) | stricter |
 | Controllers re-initialised on every mode change, queues cleared | main.c:82, can_common.h:123 | `set_silent(true)` on every change. **HAL** must drop queued frames there | same if the HAL does |
 | 0xdc set safety mode | main_comms.h:237-239 | `gate_set_mode`. Also refused while faulted or with the e-stop pressed | stricter |
 | 0xdf alternative experience only outside car modes | main_comms.h:256-263 | `gate_set_alternative_experience`. No mode header at this commit reads the value | same |
@@ -34,9 +34,9 @@ Status: **same**, **stricter**, **n/a** (not applicable on ESP32), **MISSING** (
 | `safety_heartbeat_check`: controls end after 3 passes without "engaged" | main.c:195-197 | same | same |
 | Timeout 5 s with ignition, 2 s without (in passes, so 4 to 5 s and 1 to 2 s) | main.c:112-113, 201 | same | same |
 | On timeout: `heartbeat_lost` in car modes, engaged cleared, SILENT | main.c:211-222 | same | same |
-| 0xf3 heartbeat: counter and lost flag reset, engaged stored | main_comms.h:383-393 | `gate_heartbeat` | same |
+| 0xf3 heartbeat: counter and lost flag reset, engaged stored | main_comms.h:383-393 | `gate_heartbeat`. It also takes the heartbeat's age, for the 300 ms rule only | same |
 | 0xf8 heartbeat checks can be turned off outside car modes | main_comms.h:399-403, main.c:187-189 | cannot be turned off | stricter |
-| Controls end within seconds when the host goes quiet | main.c:195-222 | also within `GATE_LINK_STALE_US` (300 ms). Controls entered without a fresh heartbeat end at once | stricter |
+| Controls end within seconds when the host goes quiet | main.c:195-222 | also `GATE_LINK_STALE_US` (300 ms) after the last heartbeat was sent, as far as the node can tell (worst case below). Controls entered without a fresh heartbeat end at once | stricter |
 | Loop watchdog, 375 ms, temporary fault | main.c:139, 326, simple_watchdog.h | checked on every gate call. Latches and forces SILENT. The call that finds it does nothing else | stricter |
 | Relay malfunction seen by the tick | main.c:141-148 | checked right after the frame. Latches, SILENT, that frame is not forwarded. panda keeps the relay intercepting and blocks tx and forwarding | stricter |
 | `safety_tick` at 1 Hz: lagging or invalid RX checks end controls | main.c:254-256 | same | same |
@@ -64,7 +64,7 @@ Status: **same**, **stricter**, **n/a** (not applicable on ESP32), **MISSING** (
 | Extended and standard IDs matched alike by the safety tables | helpers.h `msg_matches` | same | same |
 | `canfd_auto`, BRS enabled per bus once a BRS frame is seen | fdcan.h:113-118, 227-231 | FD flag passed through. `gate_frame_t` has no BRS flag: **HAL** | HAL |
 | Remote frames accepted by the controller | llfdcan.h:188-189 | **HAL** must drop RTR and error frames: the gate would read them as data | HAL |
-| RX overwrite mode, bus-off and ACK-error core reset, health counters | llfdcan.h:200, fdcan.h:24-34, 76-83 | none. No counter for dropped forwards either | MISSING (HAL) |
+| RX overwrite mode, bus-off and ACK-error core reset, health counters | llfdcan.h:200, fdcan.h:24-34, 76-83 | no per-bus counters. Failed forwards are counted (`fwd_failed`), a bus-off hold must show in `can_intercept`, and silence and failed forwards release the relay (below) | MISSING (HAL) |
 
 ## Hardware protections (nothing here replaces them)
 
@@ -76,7 +76,7 @@ Status: **same**, **stricter**, **n/a** (not applicable on ESP32), **MISSING** (
 | Clock check, interrupt rate and missing-interrupt checks, NVIC check, option bytes | main.c:238-242 | none | MISSING |
 | CPU, RAM, flash self tests at boot and 8 Hz, ECC monitors, DMA checks | drivers/self_test.h, main.c:263 | none | MISSING |
 | ADC self test and cross-check | main.c:373, harness.h:81-119 | none | MISSING |
-| Relay pin read-back | harness.h:122-138 | none. The relay could be stuck and only the relay malfunction check would notice | MISSING |
+| Relay pin read-back | harness.h:122-138 | none. A relay that stays closed is seen from the traffic: the joined wires rule below, and panda's relay malfunction check. One that stays open while released is not seen | MISSING |
 | Two copies of the safety state and decisions | safety.h | kept (same code). Same core, same RAM, no lockstep. panda has no hardware lockstep either | same |
 
 ## What one ESP32 loses
@@ -90,27 +90,68 @@ Status: **same**, **stricter**, **n/a** (not applicable on ESP32), **MISSING** (
   C5 has two with CAN FD, P4 has three classic (ESP-IDF 5.5.1 `soc_caps.h`). CAN FD cars need FD hardware.
 - Relay, harness, ignition sense and the unpowered default are whatever is wired. None of it is checked.
 
+## Rules panda does not have
+
+All only tighten. While the relay intercepts, each of the first five ends in SILENT, which releases it. The reason is kept
+in `release_reason` (status and HEALTH). The times are compile-time constants in `gate.h`; 0 turns the three marked * off.
+
+| rule | default | reason |
+|---|---|---|
+| `can_intercept` says no, asked before a car mode, before the relay closes and on every tick | | `GATE_REL_HARDWARE` |
+| Nothing received on bus 0, or nothing on bus 2 * | `GATE_BUS_QUIET_US` 500 ms | `GATE_REL_BUS_QUIET` |
+| Forwards towards one bus fail in a row * | `GATE_FWD_FAIL_MAX` 10 | `GATE_REL_FWD_FAIL` |
+| No host frame accepted and queued, so that the camera's messages reach the car again * | `GATE_HOST_QUIET_US` 1 s | `GATE_REL_HOST_QUIET` |
+| Joined wires: the same frames arrive on bus 0 and bus 2. Latches `GATE_FAULT_RELAY_MALFUNCTION` | see below | `GATE_REL_FAULT` |
+| A car mode without a fresh heartbeat is refused; the e-stop makes the last heartbeat count no more | 300 ms | |
+
+The quiet and forwarding clocks start when the relay closes and are not restarted by asking for the same mode again.
+
+Joined wires. 30 ms after the relay closes (contact travel and bounce; signal relays are specified around 10 ms, none was
+measured here), 8 frames that each arrived on both buses (id and data) within 5 ms, all within 50 ms and with 3 different
+ids, latch the fault. On a busy bus that takes a few ms after the 30. One or two messages that are really the same on both
+sides never count enough ids. It does not see a stuck relay on a bus with fewer than 3 ids, and it relies on a controller
+not receiving its own transmissions. Tested with addresses and lengths from opendbc's DBCs and made-up payloads, not with a
+recording of a car.
+
+Heartbeat age, worst case. The node takes the arrival time minus how much later than usual the heartbeat came. It cannot
+measure the delay itself, and it lets the "usual" drift up (clock drift) by 1 ms per second and by 100 ms in all. So
+controls end at the latest **300 ms + 100 ms + D** after the last heartbeat was sent, where D is the smallest one-way delay
+the session ever had (a few ms on a direct Wi-Fi link, but unknown to the node; a delay that was there the whole session is
+not seen at all). Without added delay it is 300 ms. The price of the cap: a bridge clock that runs faster than the phone's
+drops controls once the difference has grown by about 350 ms and ends the session at 400 ms (at 50 ppm after about 2 hours;
+not measured on any hardware).
+
 ## What the car sees
 
-- **SILENT, relay released** (boot, heartbeat lost, fault, e-stop). Stock wiring. The camera talks to the car directly. The gate
-  neither transmits nor acknowledges, and forwards nothing. This needs relay hardware whose unpowered state is exactly this.
+- **SILENT, relay released** (boot, any release above, heartbeat lost, fault, e-stop). Stock wiring. The camera talks to the
+  car directly. The gate neither transmits nor acknowledges, and forwards nothing. This needs relay hardware whose unpowered
+  state is exactly this.
 - **Relay intercepting, controls dropped** (stale link, brake, heartbeat mismatch). Forwarding goes on as on panda. The camera
   messages openpilot replaces stay blocked, so the car gets at those addresses only what the phone sends, and only inactive
-  commands pass. A phone problem never stops forwarding.
-- **Relay intercepting, phone gone**. Nothing arrives at the replaced addresses until the heartbeat timeout releases the relay
-  (up to 2 s ignition off, 5 s on). The car may show a lane-assist fault. panda does the same. Releasing earlier would be a
-  stricter rule that is not implemented.
-- **Entering a car mode** blocks the camera's messages at once, engaged or not. The host must keep sending the inactive versions.
+  commands pass. This lasts only while the host keeps sending: after 1 s without an accepted frame the relay is released.
+- **Phone gone, or its frame building dead**. Nothing arrives at the replaced addresses for up to 1 s, then the relay is
+  released. panda keeps them blocked until the heartbeat timeout (up to 2 s ignition off, 5 s on), and for ever if only the
+  frames stop. The car may show a lane-assist fault.
+- **Entering a car mode** blocks the camera's messages at once, engaged or not. The host must send the inactive versions.
+- **The camera's own safety functions** (automatic emergency braking, forward collision warning, lane keeping) may be
+  blocked for as long as the relay intercepts, engaged or not, because their messages can be among the replaced ones. Which
+  ones depends on the car, the mode and its parameter. Honda Nidec forwards the camera's brake message 0x1FA only while the
+  camera flags an AEB request and asks for at least as much braking as the host. Treat stock AEB as not available until it has
+  been shown for the car in question. Nothing here has tested it.
 - **Fault or e-stop while engaged**: the relay releases immediately, so steering stops and the camera's counters reappear.
 
 ## What the platform code must do (HAL)
 
 - `set_relay(false)` is the unpowered state. A reset or hung chip must end there (pull-down on the driver, watchdog reset).
+- `can_intercept`: bus 0 and bus 2 both exist and can receive, and can send once not silent. No during a bus-off hold, with a
+  controller missing, on a one-controller chip. Listen-only because of `set_silent(true)` is not a no.
+- `can_send` returns false when the frame was not queued. A controller must never deliver its own transmissions back.
 - `set_silent(true)`: listen-only, and drop anything still queued.
 - The e-stop should also cut relay power in hardware. Software alone cannot work if the chip hangs.
 - `now_us` is a free-running microsecond counter. `gate_tick` at least every 375 ms from `gate_init` on (aim for 10 ms),
   so call `gate_init` after slow start-up work such as joining Wi-Fi.
 - One task calls the gate. HAL callbacks must not call back into it.
 - Pass only data frames, in bus order, with classic DLC 9 to 15 turned into length 8. Set BRS per bus as panda does.
-- Send heartbeats well inside 300 ms. After a stale drop the driver has to re-engage cruise.
+- Send heartbeats well inside 300 ms and pass their age. After a stale drop the driver has to re-engage cruise.
+- A car mode needs a heartbeat first, and accepted host frames at least once a second to stay.
 - Build `gate.c` with the flags in `CMakeLists.txt`. It refuses to compile for an MCU without `-fsingle-precision-constant`.

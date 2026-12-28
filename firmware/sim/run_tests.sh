@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Node unit tests, end to end scenarios against the virtual bridge, and the full chain with opendbc's Ford code.
+# Node unit tests and mutation check, end to end scenarios against the virtual bridge, and the full chain with opendbc's Ford code.
 # Usage: run_tests.sh [PY=<python>] [OPENDBC=<clone>] [BUILD=<dir>] [REPEATS=N] [LOSS_SECONDS=S]
 #   PY        Python 3.11 or 3.12 with: numpy pycapnp pycryptodome cffi
 #   OPENDBC   clone of commaai/opendbc at the pinned commit; cloned into BUILD when not given
@@ -44,14 +44,16 @@ export SIM LOGS
 xargs -P 2 -I{} bash -c '{}' <<'JOBS'
 job 1-node "$SIM/../node/tests/run_tests.sh" "$BUILD/unit"
 job 2-chain "$PY" "$SIM/full_chain.py"
+job 8-node-mutants "$PY" "$SIM/../node/tests/mutate.py"
 job 3-e2e e2e normal kill freeze freeze_short hang stall reboot second_phone
 job 4-e2e e2e kill_ignition_off kill_link_release link_cut bridge_restart wrong_key replay_live replay_after_reboot
 job 5-e2e e2e withheld_hello estop brake cruise_off firmware_hang relay_stuck rough_network
 job 6-loss e2e loss
+job 7-e2e e2e no_can_tx camera_side_dead car_side_dead forward_fails cannot_intercept relay_stuck_at_entry
 JOBS
 
 failed=()
-for name in 1-node 2-chain 3-e2e 4-e2e 5-e2e 6-loss; do
+for name in 1-node 2-chain 3-e2e 4-e2e 5-e2e 6-loss 7-e2e 8-node-mutants; do
   echo "== $name"
   grep -v '^CANParser: ' "$LOGS/$name.log"   # opendbc's parser notes messages not yet received at start
   [ "$(cat "$LOGS/$name.status" 2>/dev/null)" = 0 ] || failed+=("$name")
