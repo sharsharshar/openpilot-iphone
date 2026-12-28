@@ -25,7 +25,7 @@ from opendbc.car.ford.values import CAR  # noqa: E402
 SAFETY_SILENT, SAFETY_FORD = 0, 6
 STEER, ACC = 0x3D3, 0x186
 CAN_FD, CAN_RETURNED, CAN_REJECTED = 1, 2, 4
-EV_CONNECTED, EV_HEALTH, EV_CAN_RX = 1, 2, 4
+EV_CONNECTED, EV_HEALTH, EV_CAN_RX, EV_VERSION = 1, 2, 4, 6
 DT = 0.01
 OP_OUT_LEN = 2580
 
@@ -129,6 +129,7 @@ class Phone:
     self.mode_confirmed = False
     self.next_set_us = 0
     self.health = None
+    self.mismatch = False
     self.CS = None
     self.engaged = False
     self.hung = False
@@ -163,6 +164,10 @@ class Phone:
         self.health = None
         self.next_set_us = 0
         self.log(f"connected {ev.welcome.session:08x}")
+      elif ev.kind == EV_VERSION:
+        if not self.mismatch:
+          self.mismatch = True
+          self.log("bridge firmware and app do not match")
       elif ev.kind == EV_HEALTH:
         h = ev.health
         now = (h.mode, h.controls_allowed, h.relay_intercept, h.silent)

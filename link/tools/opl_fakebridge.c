@@ -7,11 +7,13 @@ int main(int argc, char **argv) {
   const char *key_path = NULL;
   int port = OPL_UDP_PORT, o;
   double seconds = 0;
-  while ((o = getopt(argc, argv, "k:p:t:")) != -1) {
+  int old = 0;
+  while ((o = getopt(argc, argv, "k:p:t:o")) != -1) {
     if (o == 'k') key_path = optarg;
     else if (o == 'p') port = atoi(optarg);
     else if (o == 't') seconds = atof(optarg);
-    else { fprintf(stderr, "usage: opl_fakebridge -k KEYFILE [-p PORT] [-t SECONDS]\n"); return 2; }
+    else if (o == 'o') old = 1;  // a version 1 bridge: it answers a version 1 HELLO and nothing else
+    else { fprintf(stderr, "usage: opl_fakebridge -k KEYFILE [-p PORT] [-t SECONDS] [-o]\n"); return 2; }
   }
   uint8_t key[OPL_KEY_LEN];
   load_key(key_path, key);
@@ -43,7 +45,21 @@ int main(int argc, char **argv) {
       socklen_t from_len = sizeof(from);
       const ssize_t r = recvfrom(fd, in, sizeof(in), 0, (struct sockaddr *)&from, &from_len);
       opl_msg_t m;
-      if (r >= 0 && opl_decode(in, (size_t)r, key, &m) == OPL_OK) {
+      uint8_t type;
+      uint32_t nonce;
+      if (old) {
+        if (r >= 0 && opl_peek_version(in, (size_t)r, key, &type, &nonce) == 1 && type == OPL_HELLO) {
+          opl_welcome_t w = {.phone_nonce = nonce, .session = 1, .locked = 1};
+          opl_pack_welcome(p, sizeof(p), &w);
+          const size_t n = opl_encode(out, sizeof(out), OPL_WELCOME, w.session, 1, mono_us(), p, OPL_WELCOME_LEN, key);
+          uint8_t mac[32];
+          out[2] = 1;
+          opl_hmac_sha256(key, OPL_KEY_LEN, out, n - OPL_TAG_LEN, mac);
+          memcpy(out + n - OPL_TAG_LEN, mac, OPL_TAG_LEN);
+          (void)sendto(fd, out, n, 0, (struct sockaddr *)&from, from_len);
+          printf("answered a version 1 HELLO\n");
+        }
+      } else if (r >= 0 && opl_decode(in, (size_t)r, key, &m) == OPL_OK) {
         const uint64_t t = mono_us();
         if (m.type == OPL_HELLO) {
           opl_welcome_t w;

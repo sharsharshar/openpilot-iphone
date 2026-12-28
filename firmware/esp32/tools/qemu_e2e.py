@@ -2,7 +2,9 @@
 """The bridge firmware itself (simulated car, QEMU Ethernet) against firmware/sim/phone.py over UDP.
 usage: qemu_e2e.py BUILD_DIR KEYFILE    environment: BUILD (host scratch), OPENDBC (pinned clone); run with the sim's Python.
 The build needs sdkconfig.qemu_e2e, car modes enabled and KEYFILE as its key. QEMU timing is not the chip's."""
+import socket
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -14,8 +16,25 @@ from qemu import command  # noqa: E402
 build, key = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 BUILD.mkdir(parents=True, exist_ok=True)
 port = free_port()
-fw = Child(command(build, "esp32", port))
+socket_dir = tempfile.TemporaryDirectory()  # a unix socket path has to be short
+monitor_path = f"{socket_dir.name}/monitor"
+fw = Child(command(build, "esp32", port, monitor_path))
 phone = None
+
+
+def network(state: str):
+  """Plugs ("on") or unplugs ("off") the emulated network cable."""
+  with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(10)
+    s.connect(monitor_path)
+    reply = b""
+    while b"(qemu)" not in reply:
+      reply += s.recv(4096)
+    s.sendall(f"set_link n0 {state}\n".encode())
+    reply = b""
+    while b"(qemu)" not in reply:
+      reply += s.recv(4096)
+    assert b"Error" not in reply and b"not found" not in reply, reply
 
 
 def wait(text, timeout=30.0, start=0):
@@ -56,6 +75,8 @@ try:
   wait("release=8", start=n)  # GATE_REL_HOST_QUIET, from the status line
   assert off < 0.8 and 0.7 < rel < 1.8, (off, rel)  # 300 ms and 1 s, with room for QEMU and the status line
 
+  # QEMU does not reset its peripherals with the chip: no frame may arrive during the next boot (README.md)
+  network("off")
   n = len(fw.lines)
   t0 = time.monotonic()
   fw.send("h")
@@ -63,10 +84,9 @@ try:
   for s in [s for s in fw.lines[n:] if s.strip()][:12]:
     print("fw |", s[:200])
   print(f"gate task hung: reset after {took * 1000:.0f} ms (host clock, QEMU)")
-  # The boot after that reset is not looked at: in QEMU it sometimes crashes or stalls (README.md). Panic in a fresh one.
-  fw.close()
-  fw = Child(command(build, "esp32", free_port()))
-  wait("hardware watchdog", 120)
+  wait("hardware watchdog", 120, start=n)  # it boots again
+  network("on")
+
   n = len(fw.lines)
   fw.send("p")
   wait("panic: relay released", start=n)
@@ -79,3 +99,4 @@ finally:
   if phone:
     phone.close()
   fw.close()
+  socket_dir.cleanup()

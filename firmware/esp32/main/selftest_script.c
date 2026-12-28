@@ -28,6 +28,7 @@ static uint8_t deaf_bus;
 static struct {
   uint32_t session, seq, nonce;
   int curvature;  // last raw value sent
+  uint64_t echo_t, echo_at;  // the bridge's newest message and when it came
 } phone;
 static struct {
   uint32_t ops, can_rx, can_tx_asked, car_frames, forwards, relay_changes, datagrams_in, accepted, datagrams_out, allowed,
@@ -86,6 +87,9 @@ static void h_datagram(void *c, const uint8_t *buf, size_t len) {
   mix32('D');
   mix(buf, len);
   n.datagrams_out++;
+  phone.echo_t = 0;
+  for (int i = 7; i >= 0; i--) phone.echo_t = (phone.echo_t << 8) | buf[12 + i];
+  phone.echo_at = now;
 }
 static void h_model(void *c, const opl_model_cmd_t *m) {
   mix32('M');
@@ -352,8 +356,11 @@ static void scenario(uint32_t sc) {
     if (step >= quiet_until) {
       if (step % 10U == 0U) {
         engaged = car.cruise_engaged || one_in(50);
-        uint8_t p[4];
-        opl_pack_heartbeat(p, sizeof(p), engaged);
+        opl_heartbeat_t beat = {engaged, phone.echo_t, (uint32_t)(now - phone.echo_at)};
+        if (one_in(20)) beat.echo_age_us = rnd(400000);   // a late heartbeat, or one that claims too much
+        if (one_in(200)) beat.echo_t_us -= rnd(200000);
+        uint8_t p[OPL_HEARTBEAT_LEN];
+        opl_pack_heartbeat(p, sizeof(p), &beat);
         send_msg(OPL_HEARTBEAT, p, sizeof(p));
       }
       if (step % 2U == 0U) send_commands(engaged);

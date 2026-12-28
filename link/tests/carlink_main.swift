@@ -67,4 +67,13 @@ wait(0.5)
 check(link.status.state == .connecting, "wrong key never connects")
 link.stop()
 wait(0.2)
+
+// a second stand-in that speaks protocol version 1
+config.port += 1
+link.start(config, key: key)
+wait(2.5)
+check(link.status.state == .versionMismatch, "old bridge is reported: \(link.status.state.rawValue)")
+check(link.status.socketError == "bridge firmware and app do not match" && link.health == nil, "with its text and no health")
+link.stop()
+wait(0.2)
 exit(failures == 0 ? 0 : 1)

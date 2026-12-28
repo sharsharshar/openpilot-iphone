@@ -167,12 +167,13 @@ def out_of_limits():
     c.sim.cmd("cruise 1")
     c.run(0.4)
     c.ph.beat = False
-    c.run(0.5)
-    check("no heartbeat for 0.5 s, cruise on: active", c.inject(active), 0, 10)
-    check("no heartbeat: inactive commands, relay still on", c.inject(idle), 10, 0)
+    c.run(0.35)
+    check("no heartbeat for 0.35 s, cruise on: active", c.inject(active, 0.3), 0, 10)
+    c.run(1.0)
+    check("no heartbeat for >1 s: inactive commands are not taken either", c.inject(idle), 0, 0)
     c.run(5.0)
     s = c.sim.stats()
-    check(f"no heartbeat for >5 s (relay={s['relay']} mode={s['mode']}): inactive", c.inject(idle), 0, 10)
+    check(f"no heartbeat for >5 s (relay={s['relay']} mode={s['mode']}): inactive", c.inject(idle), 0, 0)
     if s["relay"] or s["mode"]:
       failures.append("relay after heartbeat timeout")
     c.ph.beat = True

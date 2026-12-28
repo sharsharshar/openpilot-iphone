@@ -116,9 +116,15 @@ static void gate_task(void *arg) {
         have_peer = true;
       }
     }
-    if (net_receive_hello(&packet) && node_on_datagram(node, packet.data, packet.len)) {
-      peer = packet.peer;
-      have_peer = true;
+    if (net_receive_hello(&packet)) {
+      if (node_on_datagram(node, packet.data, packet.len)) {
+        peer = packet.peer;
+        have_peer = true;
+      } else {
+        uint8_t reply[64];
+        const size_t len = node_version_reply(node, packet.data, packet.len, reply, sizeof(reply));
+        if (len) net_send(&packet.peer, reply, len);
+      }
     }
     node_info_t info;
     node_get_info(node, &info);

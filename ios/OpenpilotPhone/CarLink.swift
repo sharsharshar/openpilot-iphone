@@ -22,7 +22,7 @@ struct CarLinkConfig {
     /// nil: the system routes by address. A name from CarLink.interfaces() pins the socket to it (Wi-Fi or USB Ethernet).
     var interface: String? = nil
     var heartbeatPeriod: TimeInterval = 0.05
-    /// Heartbeats stop this long after the last confirmAlive. The bridge then drops controls 0.3 s later.
+    /// Heartbeats stop this long after the last confirmAlive. The bridge drops controls at most 0.3 s after the last one.
     var aliveMaxAge: TimeInterval = 0.15
     var pingPeriod: TimeInterval = 0.1
     var linkTimeout: TimeInterval = 1.0
@@ -30,6 +30,8 @@ struct CarLinkConfig {
 
 enum CarLinkState: String {
     case stopped, connecting, connected
+    /// The bridge speaks another protocol version. Nothing can be sent to it until one side is updated.
+    case versionMismatch = "bridge firmware and app do not match"
 }
 
 struct CarLinkStatus {
@@ -46,6 +48,7 @@ struct CarLinkStatus {
     var pongs: UInt32 = 0
     var dropped: UInt32 = 0
     var sessions: UInt32 = 0
+    /// Also carries the version mismatch text, so that a view that shows errors shows it.
     var socketError: String? = nil
 }
 
@@ -127,10 +130,11 @@ final class CarLink: ObservableObject {
     private var lastPublish: UInt64 = 0
     private var publishedState = CarLinkState.stopped
 
-    /// Microseconds on a monotonic clock that keeps counting while the device sleeps.
+    /// Microseconds on a clock that keeps counting while the device sleeps and that time adjustments do not touch: the
+    /// bridge relies on this clock being at most 976 ppm fast (link/PROTOCOL.md, "Message age").
     static func nowMicros() -> UInt64 {
         var t = timespec()
-        clock_gettime(CLOCK_MONOTONIC, &t)
+        clock_gettime(CLOCK_MONOTONIC_RAW, &t)
         return UInt64(t.tv_sec) * 1_000_000 + UInt64(t.tv_nsec) / 1000
     }
 
@@ -352,6 +356,8 @@ final class CarLink: ObservableObject {
             if ev.kind == OPL_EV_CONNECTED {
                 welcome = ev.welcome
                 publish(CarLink.nowMicros())
+            } else if ev.kind == OPL_EV_VERSION {
+                if publishedState != .versionMismatch { publish(CarLink.nowMicros()) }
             } else if ev.kind == OPL_EV_HEALTH {
                 let h = ev.health
                 DispatchQueue.main.async {
@@ -370,7 +376,11 @@ final class CarLink: ObservableObject {
 
     private func stateNow() -> CarLinkState {
         guard let client = client else { return .stopped }
-        return opl_client_state(client) == OPL_CLIENT_CONNECTED ? .connected : .connecting
+        switch opl_client_state(client) {
+        case OPL_CLIENT_CONNECTED: return .connected
+        case OPL_CLIENT_VERSION_MISMATCH: return .versionMismatch
+        default: return .connecting
+        }
     }
 
     private func publish(_ now: UInt64) {
@@ -378,7 +388,7 @@ final class CarLink: ObservableObject {
         publishedState = stateNow()
         var s = CarLinkStatus()
         s.state = publishedState
-        s.socketError = socketError
+        s.socketError = publishedState == .versionMismatch ? CarLinkState.versionMismatch.rawValue : socketError
         if let client = client {
             var rtt = opl_rtt_stats_t()
             var counters = opl_client_counters_t()

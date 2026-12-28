@@ -60,11 +60,10 @@ Where the relay releases because the phone is gone, its last frame reaches the c
 after it. After brake or cruise off the phone goes on sending inactive commands. The "nothing received" rows are shorter
 than 500 ms or equal to it because the clock starts at the last frame received, which was before the event.
 
-These times have no network delay. With delay, "controls off" counted from when the phone dies can be later: the node times
-a heartbeat from when it was sent as best it can, but it cannot see a delay every message had, and it takes up to 100 ms of
-slowly grown delay for clock drift. The bound is 300 ms + 100 ms + the smallest one-way delay of the session after the last
-heartbeat was sent (`../gate/PANDA_PARITY.md`). A host test with a delay that had crept to 95 ms and then jumped by 245 ms
-kept controls 355 ms after the phone's death. The relay rules count from arrival at the bridge, so delay adds to them in full.
+These times have no network delay. With delay, "controls off" still comes at most 300 ms after the phone sent its last
+heartbeat, because the bridge bounds each heartbeat's age from its echo of a bridge message (`../../link/PROTOCOL.md`,
+"Message age"; measured with drift, stalls and queues in `../node/tests/test_drive.c`). The relay rules count from arrival
+at the bridge, so delay adds to them in full.
 
 ## Not modelled
 

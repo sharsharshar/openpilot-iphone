@@ -126,8 +126,10 @@ class Run:
     self.panda, self.spec = Panda(), Panda(restart_count=False)
     # what the release rules look at, while the relay intercepts
     self.rx_at, self.host_at, self.fail_run = [0, 0], 0, [0, 0, 0]
+    self.refused_at = None
     self.quiet_until = {0: 0, 2: 0}   # nothing arrives on that bus
     self.host_off_until = 0
+    self.refused_only_until = 0   # the host sends only what the mode refuses
     self.cannot_until = 0
     self.fail_mask, self.fail_until = 0, 0
     for p in (self.panda, self.spec):
@@ -157,8 +159,11 @@ class Run:
     t = self.g.t
     if t - self.rx_at[0] >= c.BUS_QUIET_US or t - self.rx_at[1] >= c.BUS_QUIET_US:
       self.release(c.REL_BUS_QUIET)
-    elif t - self.host_at >= c.HOST_QUIET_US:
-      self.release(c.REL_HOST_QUIET)
+    else:
+      if self.refused_at is not None and t - self.refused_at >= c.HOST_QUIET_US:
+        self.refused_at = None
+      if t - self.host_at >= c.HOST_QUIET_US and (self.refused_at is None or t - self.host_at >= c.HOST_REFUSED_US):
+        self.release(c.REL_HOST_QUIET)
 
   def release(self, reason):
     self.spec.forced_silent(reason)
@@ -216,6 +221,7 @@ class Run:
     self.test.assertEqual(err, c.OK)
     if not self.spec.relay:
       self.rx_at, self.host_at, self.fail_run = [self.g.t, self.g.t], self.g.t, [0, 0, 0]
+      self.refused_at = None
       self.closed_at = self.g.t
     for p in (self.panda, self.spec):
       p.at(self.g.t)
@@ -302,6 +308,17 @@ class Run:
                           f"tx {hex(msg[0].addr)} {self.car.name} seed={self.seed} strict={self.strict} recent={list(self.log)}")
     if sent:
       self.host_at = self.g.t
+    elif code == c.BLOCKED and self.spec.relay:
+      f = c.from_packet(msg)
+      listed = [(a, b, n, replaced) for a, b, n, replaced in self.spec.whitelist() if (a, b, n) == (f.addr, f.bus, f.len)]
+      if listed:
+        a, b, _, replaced = listed[0]
+        if replaced and b == 0 and self.spec.lib.safety_fwd_hook(2, a) == 0:
+          self.host_at = self.g.t
+          self.stats["refused, camera has it"] += 1
+        else:
+          self.refused_at = self.g.t
+          self.stats["refused, put off"] += 1
     self.test.assertEqual(len(self.g.sent()), int(sent))
     nonzero = any(msg[0].data[0:8])
     self.stats["tx allowed" if sent else "tx blocked"] += 1
@@ -347,7 +364,8 @@ class Run:
     data = bytes(r.getrandbits(8) if r.random() < 0.5 else 0 for _ in range(length))
     msg = libsafety_py.make_CANPacket(addr, bus, data)
     if r.random() < 0.5:
-      self.tx(msg)
+      if self.g.t >= self.host_off_until:   # a silent host is silent here too
+        self.tx(msg)
     elif not any(relay and addr == a and bus == b for a, b, _, relay in white):
       self.rx(msg)
 
@@ -372,6 +390,10 @@ class Run:
         for msg in self.car.engage():
           self.rx(msg)
       s["cruise"] = on
+    if self.car.name == "tesla" and r.random() < 0.003:   # Autopark: the camera drives and every host frame is refused
+      s["autopark"] = 0 if s.get("autopark") else 3
+      if s["autopark"]:
+        s["cruise"] = False
     if r.random() < 0.004:
       s["brake"] = True
     elif s["brake"] and r.random() < 0.2:
@@ -449,10 +471,12 @@ class Run:
       lib.th_set_intercept(1)
     if self.faulted:
       return
-    if r.random() < 0.002:
+    if r.random() < 0.003:
       self.quiet_until[r.choice([0, 2])] = t + r.choice([300_000, 700_000])
     if r.random() < 0.006:
       self.host_off_until = t + r.choice([600_000, 1_500_000, 3_000_000])
+    if r.random() < 0.0006:
+      self.refused_only_until = t + r.choice([900_000, 3_000_000, 7_000_000])
     if r.random() < 0.003:
       self.fail_mask, self.fail_until = r.choice([1, 4]), t + r.choice([60_000, 600_000])
       lib.th_set_fail_mask(self.fail_mask)
@@ -517,7 +541,9 @@ class Run:
           self.rx(msg)
       if k % 4 == 1:
         self.passthrough()
-      if self.g.t >= self.host_off_until:
+      if self.strict and self.g.t < self.refused_only_until:
+        self.tx(self.car.command(self.car.cmd_range, 1))   # full deflection at once: refused
+      elif self.g.t >= self.host_off_until:
         self.command()
       if self.rng.random() < 0.08:
         self.raw()
@@ -547,6 +573,9 @@ class TestDifferential(unittest.TestCase):
     if strict:
       for key in ("stale drops", "e-stops", "blocked where panda would allow", "forwards failed", "refused without heartbeat"):
         self.assertGreater(total[key], 0, key)
+      self.assertGreater(total["refused, put off"], 0)
+      if car_cls.name == "tesla":
+        self.assertGreater(total["refused, camera has it"], 0)
       for reason in (c.REL_HEARTBEAT, c.REL_HARDWARE, c.REL_BUS_QUIET, c.REL_FWD_FAIL, c.REL_HOST_QUIET):
         self.assertGreater(total[f"released, reason {reason}"], 0, f"reason {reason}")
 

@@ -31,13 +31,13 @@ static struct {
   gate_hal_t hal;
   void *ctx;
   bool ready, silent, relay;
-  bool heartbeat_fresh, heartbeat_lost, estop_pressed, estop_latched, ignition_line;
+  bool heartbeat_fresh, heartbeat_lost, estop_pressed, estop_latched, ignition_line, host_refused;
   uint32_t last_tick_us, last_1hz_us, last_heartbeat_us;
   uint32_t heartbeat_counter, faults, tx_sent, tx_blocked, rx_invalid, uptime_s;
   uint32_t fwd_failed;
   uint16_t release_reason;
   // while the relay intercepts
-  uint32_t closed_us, host_us, rx_us[2], fwd_fail_run[3];   // rx_us: bus 0, bus 2
+  uint32_t closed_us, host_us, refused_us, rx_us[2], fwd_fail_run[3];   // rx_us: bus 0, bus 2
   heard_t heard[GATE_HEARD_SLOTS];
   struct { uint32_t us, addr; } match[GATE_ECHO_COUNT];
   uint32_t heard_next, match_next, matches;
@@ -146,8 +146,32 @@ static void check_intercept(uint32_t now) {
   if (g.relay && (reached(now - g.rx_us[0], GATE_BUS_QUIET_US) || reached(now - g.rx_us[1], GATE_BUS_QUIET_US))) {
     release(GATE_REL_BUS_QUIET);
   }
-  if (g.relay && reached(now - g.host_us, GATE_HOST_QUIET_US)) {
+  // dropped here, at every entry, so that the 32-bit clock cannot make it look recent again
+  if (g.host_refused && reached(now - g.refused_us, GATE_HOST_QUIET_US)) {
+    g.host_refused = false;
+  }
+  if (g.relay && reached(now - g.host_us, GATE_HOST_QUIET_US) &&
+      (!g.host_refused || ((now - g.host_us) >= GATE_HOST_REFUSED_US))) {
     release(GATE_REL_HOST_QUIET);
+  }
+}
+
+// A frame the safety mode refused, for the host quiet rule: "the mode says no" is not "the host is gone". Only a well formed
+// frame of the mode's transmit list says so. safety_fwd_hook only reads the safety state.
+static void note_refused(const CANPacket_t *pkt, uint32_t now) {
+  const safety_config *cfg = &safety_a.setup.current_safety_config;
+  for (int i = 0; i < cfg->tx_msgs_len; i++) {
+    const CanMsg *m = &cfg->tx_msgs[i];
+    if (msg_matches(pkt, m->addr, m->bus, m->len)) {
+      // the mode replaces this camera message but lets it through at the moment, so the car has it from the camera
+      if (m->check_relay && (m->bus == 0U) && (safety_fwd_hook(2, (int)m->addr) == 0)) {
+        g.host_us = now;
+      } else {
+        g.host_refused = true;
+        g.refused_us = now;
+      }
+      break;
+    }
   }
 }
 
@@ -427,6 +451,9 @@ gate_tx_t gate_can_tx(const gate_frame_t *f) {
   to_packet(f, &pkt);
 
   const bool allowed = safety_tx_hook(&pkt);
+  if (!allowed) {
+    note_refused(&pkt, now);
+  }
   after_safety();
   if (!allowed || g.silent) {
     g.tx_blocked++;
@@ -473,7 +500,8 @@ gate_err_t gate_set_mode(uint16_t mode, uint16_t param) {
   }
 
   gate_err_t err = GATE_OK;
-  if ((mode == SAFETY_ELM327) || (mode == GATE_ALLOUTPUT_MODE)) {
+  // BODY is for comma's robot: bus 0 only, nothing forwarded, so the bus quiet rule could never let it keep the relay
+  if ((mode == SAFETY_ELM327) || (mode == SAFETY_BODY) || (mode == GATE_ALLOUTPUT_MODE)) {
     err = GATE_ERR_MODE;
   } else if ((GATE_CAR_TX_ENABLED == 0) && is_car_mode(mode)) {
     err = GATE_ERR_LOCKED;

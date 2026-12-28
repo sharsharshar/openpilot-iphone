@@ -6,6 +6,8 @@
 //    (the next bridge message uses a higher one).
 //  - HEALTH payload layout is the one in opl_pack_health. UDP port is OPL_UDP_PORT.
 //  - Reserved fields are zero, booleans are 0 or 1, floats are finite. Anything else is dropped.
+//  - The same in every version, so that two sides of different versions can tell: the header, the tag, HELLO and WELCOME
+//    payloads start with the phone's nonce.
 #ifndef OPL_PROTO_H
 #define OPL_PROTO_H
 #include <stdbool.h>
@@ -16,7 +18,7 @@
 extern "C" {
 #endif
 
-#define OPL_VERSION 1
+#define OPL_VERSION 2
 #define OPL_HEADER_LEN 24
 #define OPL_TAG_LEN 16
 #define OPL_KEY_LEN 32
@@ -30,7 +32,7 @@ enum {
   OPL_MODEL_CMD = 0x20, OPL_CAR_STATE = 0x21
 };
 
-enum { OPL_HELLO_LEN = 4, OPL_WELCOME_LEN = 16, OPL_PING_LEN = 0, OPL_PONG_LEN = 12, OPL_HEARTBEAT_LEN = 4,
+enum { OPL_HELLO_LEN = 4, OPL_WELCOME_LEN = 16, OPL_PING_LEN = 0, OPL_PONG_LEN = 12, OPL_HEARTBEAT_LEN = 16,
        OPL_SET_SAFETY_LEN = 8, OPL_HEALTH_LEN = 60, OPL_MODEL_CMD_LEN = 20, OPL_CAR_STATE_LEN = 8 };
 
 typedef enum {
@@ -61,6 +63,14 @@ size_t opl_encode(uint8_t *out, size_t cap, uint8_t type, uint32_t session, uint
 // the session and sequence check (opl_rx_check) has passed. *out is written only on OPL_OK.
 opl_err_t opl_decode(const uint8_t *buf, size_t len, const uint8_t key[OPL_KEY_LEN], opl_msg_t *out);
 
+// ---- other versions ----
+// A HELLO of another version, with the tag made again. Version 1 bridges answer only their own version.
+size_t opl_encode_hello_as(uint8_t *out, size_t cap, uint8_t version, uint64_t t_us, uint32_t nonce, const uint8_t key[OPL_KEY_LEN]);
+// The bridge's answer to an authentic HELLO of another version: a WELCOME of its own version with no session, only the nonce.
+size_t opl_encode_version_reply(uint8_t *out, size_t cap, uint64_t t_us, uint32_t nonce, const uint8_t key[OPL_KEY_LEN]);
+// For an authentic HELLO or WELCOME of another version: that version, with type and nonce set. Otherwise 0.
+uint8_t opl_peek_version(const uint8_t *buf, size_t len, const uint8_t key[OPL_KEY_LEN], uint8_t *type, uint32_t *nonce);
+
 // Receiver-side session and sequence window. Dropped messages do not move it.
 typedef enum { OPL_FROM_PHONE = 1, OPL_FROM_BRIDGE = 2 } opl_sender_t;
 typedef struct {
@@ -90,8 +100,13 @@ typedef struct {
 size_t opl_pack_pong(uint8_t *out, size_t cap, const opl_pong_t *v);
 bool opl_unpack_pong(const uint8_t *p, size_t len, opl_pong_t *out);
 
-size_t opl_pack_heartbeat(uint8_t *out, size_t cap, bool engaged);
-bool opl_unpack_heartbeat(const uint8_t *p, size_t len, bool *engaged);
+typedef struct {
+  bool engaged;
+  uint64_t echo_t_us;     // header t_us of the newest bridge message of this session that the phone has
+  uint32_t echo_age_us;   // how long ago, on the phone's clock, that message arrived
+} opl_heartbeat_t;
+size_t opl_pack_heartbeat(uint8_t *out, size_t cap, const opl_heartbeat_t *v);
+bool opl_unpack_heartbeat(const uint8_t *p, size_t len, opl_heartbeat_t *out);
 
 typedef struct {
   uint16_t mode, param, alternative_experience;

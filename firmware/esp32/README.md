@@ -108,9 +108,9 @@ Default pins. All are options in `menuconfig`; -1 means not connected. Check the
 
 | signal | esp32 | esp32s3 (and s2) | esp32c3 | esp32c6 | esp32c5 | esp32p4 |
 |---|---|---|---|---|---|---|
-| relay driver (high = intercept) | 26 | 4 | 4 | 10 | 1 | 20 |
+| relay driver (high = intercept) | 26 | 4 | 4 | 2 | 1 | 20 |
 | e-stop input | 27 | 5 | 5 | 19 | 5 | 21 |
-| status LED | 2 | 2 | 10 | 2 | 6 | 1 |
+| status LED | 2 | 2 | 10 | 18 | 6 | 1 |
 | CAN0 TX, car side | 21 | 6 | 6 | 20 | 8 | 22 |
 | CAN0 RX, car side | 22 | 7 | 7 | 21 | 9 | 23 |
 | CAN2 TX, camera side | none | none | none | 22 | 10 | 32 |
@@ -139,7 +139,7 @@ The default relay pins, from the pin tables of Espressif's hardware design guide
 | esp32s2 4 | none listed (input enabled at reset) | not a strapping pin |
 | esp32s3 4 | none / none | the table lists a 60 us low glitch at power-up: low is "released" |
 | esp32c3 4 | none | not a strapping pin |
-| esp32c6 10 | none / none | not a strapping pin |
+| esp32c6 2 | none / none | not a strapping pin, no JTAG or USB function |
 | esp32c5 1 | none / none | XTAL_32K_N: not on a board with a 32 kHz crystal fitted |
 | esp32p4 20 | none / none | not a strapping pin |
 
@@ -147,6 +147,11 @@ The default relay pins, from the pin tables of Espressif's hardware design guide
 contacts, then power-on, the reset button, a whole `idf.py flash`, a brown-out (lower the 5 V slowly) and unplugging. The
 gate voltage must stay below the MOSFET's threshold and the contacts must not move. Repeat with your own board: a devkit
 may have an LED or another part on the pin.
+
+Choosing another relay pin: it has to reach a header of your board; no pull-up at or after reset in the chip's datasheet
+(pin overview table); not a strapping, USB, JTAG or console pin, and not wired to flash or PSRAM. On esp32c6 the datasheet
+gives GPIO10 and GPIO11 to the QFN40 package only, so chips and modules with built-in flash (ESP32-C6FH4, FH8) do not have
+them; GPIO18 to 23 have a pull-up at reset.
 
 **E-stop**: a latching mushroom button with two normally closed contacts.
 
@@ -192,8 +197,8 @@ a model of the controllers, relay and car. QEMU: the esp32 firmware in the emula
 | A relay the chip cannot back | `can_intercept`: no car mode, and release, unless buses 0 and 2 both exist, run and are not held | host |
 | Bus-off | No automatic recovery. Relay released, listen-only and no car mode for 1 s, then the phone has to set the mode again | host |
 | Stuck transmit | A frame not sent within 100 ms is dropped with the whole queue and treated as bus-off. A full queue releases sooner | host |
-| Dead receive, relay that does not open, no CAN_TX | The gate's rules (`firmware/gate/gate.h`) release the relay | host |
-| Phone gone | Controls off after 300 ms, relay released after 1 s | host, QEMU |
+| Dead receive, relay that does not open, no CAN_TX (or only refused frames for 5 s) | The gate's rules (`firmware/gate/gate.h`) release the relay | host |
+| Phone gone | Controls off at most 300 ms after its last heartbeat, relay released after 1 s | host, QEMU |
 | Hardware watchdog | RTC watchdog, 200 ms, fed only at the end of a gate pass; resets the whole chip | compiled; the host test only counts feeds |
 | Panic | A wrapper drops the relay pin before the panic handler prints, then the chip reboots | QEMU (simulated relay); the pin write compiled |
 | Brown-out | ESP-IDF's detector resets the chip. The relay coil should drop by itself | never run |
@@ -226,7 +231,11 @@ Run on Linux with QEMU 9.0.0 (Espressif build):
 * Host test: bus-off and dead receive on either side, stuck transmit on either side, relay that does not open, no CAN_TX,
   phone death, app restart, junk flood, one controller.
 * Self-test on esp32 and esp32s3, car modes allowed, and on esp32 locked: no step differs from the native run.
-* End to end on esp32: engage, drive, phone killed, gate task hung (up to the reset), panic and the boot after it.
+* End to end on esp32: engage, drive, phone killed, gate task hung, the reset and boot after it, panic and the boot after
+  it. QEMU does not reset its peripherals with the chip, so the test unplugs the emulated network cable across the hang,
+  and the QEMU build checks the Ethernet link only once: an alarm of the periodic check, left armed across the reset,
+  crashed the next boot in `esp_timer_impl_init` (backtrace) or stalled it. With the cable alone that boot still failed in most
+  runs, depending on when the hang came; with the once-only check it came up in all of 10, 4 of them with the cable left in. Both concern QEMU only.
 
 Compiled only: everything that touches hardware, on every chip. The CAN driver calls (QEMU has no TWAI, a build with them
 crashes there), Wi-Fi, USB NCM, DHCP, servo, LED, e-stop, relay pin. The host test runs `can_bus.c` against stubs that
@@ -236,9 +245,6 @@ Not tested at all:
 
 * The RTC watchdog. QEMU did not act on it: the hung gate task was caught by ESP-IDF's task watchdog after 5 s. On a
   board, check this first: halt the gate task and see the reset within 200 ms.
-* The boot after the task watchdog reset in the end to end run. With a phone session before the hang, the emulated chip
-  crashed in `esp_timer` start-up or stalled in the bootloader every time with these sources, and came back with the
-  previous ones. It came back after a hang with no phone, and after a panic. The cause is not known; that QEMU does not
-  reset every peripheral on a software reset is a guess. On a board, check that it boots again after each kind of reset.
+* A boot after each kind of reset on a real chip. Check it on a board.
 * Timing. QEMU's cycle counts and delays say nothing about the chip.
 * Real bus-off, stuck transmit and listen-only behaviour, the errata workarounds, brown-out, pin states during reset.

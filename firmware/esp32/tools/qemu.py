@@ -17,10 +17,13 @@ def flash_image(build: Path, chip: str) -> Path:
   return out
 
 
-def command(build: Path, chip: str, udp: int | None = None) -> list:
+def command(build: Path, chip: str, udp: int | None = None, monitor: str | None = None) -> list:
+  """monitor: path of a unix socket for QEMU's monitor, where the network device is n0."""
   cmd = ["qemu-system-xtensa", "-nographic", "-machine", chip, "-drive", f"file={flash_image(build, chip)},if=mtd,format=raw"]
   if udp:
-    cmd += ["-nic", f"user,model=open_eth,hostfwd=udp:127.0.0.1:{udp}-:47800"]
+    cmd += ["-nic", f"user,id=n0,model=open_eth,hostfwd=udp:127.0.0.1:{udp}-:47800"]
+  if monitor:
+    cmd += ["-monitor", f"unix:{monitor},server,nowait"]
   return cmd
 
 

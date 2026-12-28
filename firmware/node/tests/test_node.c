@@ -18,6 +18,7 @@ static int checks, failures;
 
 static uint8_t key[32], other_key[32];
 static uint64_t now;
+static uint64_t echo_t, echo_at;   // the newest datagram of the bridge, which the phone has at once
 static bool relay, silent, queue_full, intercept;
 static uint32_t can_sent, randoms, model_cmds, random_value;
 static node_t *node;
@@ -47,6 +48,9 @@ static void h_datagram(void *c, const uint8_t *buf, size_t len) {
   datagram_t *d = &out[n_out++ % OUT_SLOTS];
   d->len = len;
   memcpy(d->data, buf, len);
+  echo_t = 0;
+  for (int i = 7; i >= 0; i--) echo_t = (echo_t << 8) | buf[12 + i];
+  echo_at = now;
 }
 static void h_model(void *c, const opl_model_cmd_t *m) { (void)c; (void)m; model_cmds++; }
 static const node_hal_t HAL = {{h_now, h_send, h_relay, h_silent, h_intercept}, h_now64, h_random, h_datagram, h_model};
@@ -119,10 +123,22 @@ static bool send_in_session(uint8_t type, const uint8_t *p, size_t len, datagram
   return give(&d);
 }
 
+// What the phone would put into a heartbeat made now.
+static size_t beat_payload(uint8_t *p, bool engaged) {
+  const opl_heartbeat_t hb = {engaged, echo_t, (uint32_t)(now - echo_at)};
+  return opl_pack_heartbeat(p, OPL_HEARTBEAT_LEN, &hb);
+}
+
 static void heartbeat(int engaged) {
-  uint8_t p[4];
-  opl_pack_heartbeat(p, sizeof(p), engaged != 0);
-  (void)send_in_session(OPL_HEARTBEAT, p, sizeof(p), NULL);
+  uint8_t p[OPL_HEARTBEAT_LEN];
+  (void)send_in_session(OPL_HEARTBEAT, p, beat_payload(p, engaged != 0), NULL);
+}
+
+// A heartbeat made now, to be delivered later.
+static void capture(datagram_t *d) {
+  uint8_t p[OPL_HEARTBEAT_LEN];
+  const size_t len = beat_payload(p, true);
+  make(d, key, OPL_HEARTBEAT, session, ++seq, now, p, len);
 }
 
 static void hello_datagram(datagram_t *d, const uint8_t *k, uint32_t n, uint64_t t) {
@@ -160,6 +176,13 @@ static void set_safety(uint16_t mode, uint16_t alt) {
   const opl_set_safety_t v = {mode, 0, alt};
   opl_pack_set_safety(p, sizeof(p), &v);
   CHECK(send_in_session(OPL_SET_SAFETY, p, sizeof(p), NULL));
+}
+
+static bool give_set_safety(uint16_t mode) {
+  uint8_t p[8];
+  const opl_set_safety_t v = {mode, 0, 0};
+  opl_pack_set_safety(p, sizeof(p), &v);
+  return send_in_session(OPL_SET_SAFETY, p, sizeof(p), NULL);
 }
 
 static void start(void) {
@@ -244,7 +267,7 @@ static void test_boot_and_junk(void) {
     now += 25 * MS;
     node_poll(node);
   }
-  make(&d, key, OPL_HEARTBEAT, 5, 1, now, (const uint8_t[4]){1, 0, 0, 0}, 4);
+  make(&d, key, OPL_HEARTBEAT, 5, 1, now, (const uint8_t[OPL_HEARTBEAT_LEN]){1}, OPL_HEARTBEAT_LEN);
   CHECK(!give(&d));
   CHECK(n_out == 0 && info().session == 0 && info().rx_accepted == 0 && info().heartbeats == 0);
 }
@@ -269,9 +292,8 @@ static void test_hello_replay_and_takeover(void) {
   start();
   engage();
   datagram_t kept;
-  uint8_t p[4];
-  opl_pack_heartbeat(p, sizeof(p), true);
-  CHECK(send_in_session(OPL_HEARTBEAT, p, sizeof(p), &kept));
+  capture(&kept);
+  CHECK(give(&kept));
   const uint32_t old = session;
   before = n_out;
   datagram_t intruder;
@@ -307,9 +329,9 @@ static void test_replay_sequence_direction(void) {
   start();
   engage();
   datagram_t beat;
-  uint8_t p[4];
-  opl_pack_heartbeat(p, sizeof(p), true);
-  CHECK(send_in_session(OPL_HEARTBEAT, p, sizeof(p), &beat));
+  uint8_t p[OPL_HEARTBEAT_LEN];
+  capture(&beat);
+  CHECK(give(&beat));
   const uint32_t n = info().heartbeats;
   // copies of a heartbeat do not keep the car engaged
   for (int i = 0; i < 80; i++) {
@@ -320,9 +342,10 @@ static void test_replay_sequence_direction(void) {
   CHECK(!status().controls_allowed && relay);
 
   datagram_t d;
-  make(&d, key, OPL_HEARTBEAT, session, seq, now, p, 4);  // not newer
+  beat_payload(p, true);
+  make(&d, key, OPL_HEARTBEAT, session, seq, now, p, sizeof(p));  // not newer
   CHECK(!give(&d));
-  make(&d, key, OPL_HEARTBEAT, session + 1, seq + 100, now, p, 4);
+  make(&d, key, OPL_HEARTBEAT, session + 1, seq + 100, now, p, sizeof(p));
   CHECK(!give(&d));
   opl_health_t h;
   memset(&h, 0, sizeof(h));
@@ -351,14 +374,13 @@ static void test_late_messages(void) {
   const uint32_t sent = can_sent, beats = info().heartbeats;
   // a second of datagrams held up on the way, then all delivered at once
   datagram_t held[40];
-  uint8_t p[4], list[OPL_MAX_PAYLOAD] = {0};
-  opl_pack_heartbeat(p, sizeof(p), true);
+  uint8_t list[OPL_MAX_PAYLOAD] = {0};
   size_t used = 0;
   const opl_can_frame_t steer = ford_steer(true);
   CHECK(opl_can_append(list, sizeof(list), &used, &steer));
   int k = 0;
   for (int i = 0; i < 20; i++) {
-    make(&held[k++], key, OPL_HEARTBEAT, session, ++seq, now, p, sizeof(p));
+    capture(&held[k++]);
     make(&held[k++], key, OPL_CAN_TX, session, ++seq, now, list, used);
     run(50 * MS, -1);
   }
@@ -367,29 +389,29 @@ static void test_late_messages(void) {
   CHECK(info().heartbeats == beats && can_sent == sent && info().stale == 28);
   CHECK(info().session == session);
 
-  // only late messages for a second: the session ends
-  uint8_t empty[1] = {0};
-  for (int i = 0; i < 25 && info().session != 0; i++) {
-    make(&held[0], key, OPL_CAN_TX, session, ++seq, now - 600 * MS, empty, 1);
-    (void)give(&held[0]);
+  // only late heartbeats for a second: the session ends
+  for (int i = 0; i < 60 && info().session != 0; i++) {
+    capture(&held[i % 12]);
     run(50 * MS, -1);
+    if (i >= 11) CHECK(!give(&held[(i + 1) % 12]));  // 550 ms after it was made
   }
   CHECK(info().session == 0 && silent && !relay);
 
-  // steady delay and slow drift are not lateness
-  start();
-  uint64_t phone = now - 800 * MS;  // the phone's clock, however far from ours
-  hello_datagram(&held[0], key, ++nonce, phone);
-  CHECK(give(&held[0]));
-  node_poll(node);
-  session = info().session;
-  seq = 0;
-  for (int i = 0; i < 20000; i++) {
-    now += 50 * MS;
-    phone += 50 * MS - 20;  // 400 ppm slow
-    make(&held[0], key, OPL_HEARTBEAT, session, ++seq, phone, p, sizeof(p));
-    CHECK(give(&held[0]));
-    node_poll(node);
+  // the phone's clock is its own: any offset, and 400 ppm either way
+  for (int way = -1; way <= 1; way += 2) {
+    start();
+    connect_phone(NULL);
+    uint64_t phone = 77;
+    for (int i = 0; i < 20000; i++) {
+      now += 50 * MS;
+      phone += (uint64_t)(50 * (int64_t)MS + way * 20);
+      uint8_t p[OPL_HEARTBEAT_LEN];
+      const opl_heartbeat_t hb = {true, echo_t, (uint32_t)((now - echo_at) * (uint64_t)(2500 + way) / 2500)};
+      opl_pack_heartbeat(p, sizeof(p), &hb);
+      make(&held[0], key, OPL_HEARTBEAT, session, ++seq, phone, p, sizeof(p));
+      CHECK(give(&held[0]));
+      node_poll(node);
+    }
   }
 }
 
@@ -616,12 +638,13 @@ static void test_only_heartbeats_keep_controls(void) {
   run(3500 * MS, 0);  // "not engaged" in three 1 Hz passes ends controls, though the car still says cruise
   CHECK(!status().controls_allowed && relay);
 
-  // a car mode before the first heartbeat is refused
+  // before the first heartbeat nothing but a PING is taken
   start();
   connect_phone(NULL);
   run(100 * MS, -1);
-  set_safety(FORD, 0);
-  CHECK(status().mode == 0 && !relay);
+  CHECK(!give_set_safety(FORD));
+  CHECK(status().mode == 0 && !relay && info().stale == 1);
+  CHECK(send_in_session(OPL_PING, NULL, 0, NULL));
   run(100 * MS, 0);
   set_safety(FORD, 0);
   CHECK(status().mode == FORD && relay);
@@ -711,8 +734,8 @@ static void test_rate_and_session_checks(void) {
   start();
   engage();
   datagram_t d;
-  uint8_t p[4];
-  opl_pack_heartbeat(p, sizeof(p), true);
+  uint8_t p[OPL_HEARTBEAT_LEN];
+  beat_payload(p, true);
   make(&d, key, OPL_HEARTBEAT, session + 1, seq + 1, now, p, sizeof(p));
   const uint32_t wrong = info().rx_bad_session;
   for (int i = 0; i < 1000; i++) (void)give(&d);
@@ -724,100 +747,251 @@ static void test_rate_and_session_checks(void) {
   CHECK(info().rx_bad - bad <= 200 && info().rate_dropped >= 800);
 }
 
-static bool heartbeat_sent_at(uint64_t t, datagram_t *d) {
-  uint8_t p[4];
-  opl_pack_heartbeat(p, sizeof(p), true);
-  make(d, key, OPL_HEARTBEAT, session, ++seq, t, p, sizeof(p));
-  return give(d);
+// Controls end this long after now, in 5 ms steps.
+static uint64_t controls_for(void) {
+  const uint64_t at = now;
+  while (status().controls_allowed && now - at < 1000 * MS) run(5 * MS, -1);
+  return now - at;
 }
 
-static void test_lateness(void) {
-  // a message 250 ms late is still accepted, and controls end 300 ms after it was sent, not after it arrived
+static void test_heartbeat_age(void) {
+  // a heartbeat 250 ms on the way is still accepted, and controls end 300 ms after it was sent
   start();
   engage();
   datagram_t d;
   run(100 * MS, 1);
-  CHECK(heartbeat_sent_at(now - 250 * MS, &d));
-  uint64_t at = now;
-  while (status().controls_allowed && now - at < 1000 * MS) run(5 * MS, -1);
-  CHECK(now - at >= 45 * MS && now - at <= 60 * MS);
+  capture(&d);
+  run(250 * MS, -1);
+  CHECK(give(&d));
+  uint64_t left = controls_for();
+  CHECK(left >= 45 * MS && left <= 55 * MS);
 
-  // the link release time runs from then too
+  // a message the phone got 80 ms late takes nothing off while the heartbeat before shows the true age
+  start();
+  engage();
+  run(100 * MS, 1);
+  const uint64_t slow_t = echo_t;
+  run(80 * MS, -1);
+  echo_t = slow_t;
+  echo_at = now;  // it has only just arrived
+  capture(&d);
+  CHECK(give(&d));
+  left = controls_for();
+  CHECK(left >= 290 * MS && left <= 305 * MS);
+
+  // the link release time runs from the send too
   start();
   node_set_link_release_us(node, 500 * MS);
   engage();
   run(100 * MS, 1);
-  CHECK(heartbeat_sent_at(now - 250 * MS, &d));
-  at = now;
+  capture(&d);
+  run(250 * MS, -1);
+  CHECK(give(&d));
+  const uint64_t at = now;
   while (relay && now - at < 1000 * MS) run(5 * MS, -1);
-  CHECK(now - at >= 240 * MS && now - at <= 265 * MS && info().link_releases == 1);
+  CHECK(now - at >= 240 * MS && now - at <= 260 * MS && info().link_releases == 1);
   node_set_link_release_us(node, 0);
 
-  // a late message does not move the sequence window
+  // a late heartbeat does not move the sequence window, and one late one among good ones ends nothing
   start();
   engage();
-  const uint32_t first = seq + 1, late = seq + 50;
-  seq = late - 1;
-  CHECK(!heartbeat_sent_at(now - 600 * MS, &d));
-  seq = first - 1;
-  CHECK(heartbeat_sent_at(now, &d));
-
-  // one late message, then good ones, then another one second later: the session stays
-  start();
-  engage();
-  CHECK(!heartbeat_sent_at(now - 600 * MS, &d));
+  capture(&d);
+  run(600 * MS, -1);
+  const uint32_t late_seq = seq;
+  CHECK(!give(&d));
+  seq = late_seq - 1;
+  const uint32_t before = info().heartbeats;
+  heartbeat(1);
+  CHECK(info().heartbeats == before + 1 && info().rx_bad == 0 && info().stale == 1);
   run(1200 * MS, 1);
-  CHECK(!heartbeat_sent_at(now - 600 * MS, &d));
+  capture(&d);
+  run(600 * MS, -1);
+  CHECK(!give(&d));
   CHECK(info().session == session && info().stale == 2);
 
-  // A delay that grows by 1 ms per second looks like clock drift, but only up to 100 ms in all. After that it counts, so
-  // controls end at most 400 ms after a heartbeat was sent (plus the delay the session never was without).
+  // late ones among good ones, for longer than a second: the session stays
   start();
   engage();
-  uint64_t worst = 0;
-  uint32_t accepted = 0;
-  for (uint32_t i = 0; i < 20 * 600; i++) {  // 600 s of heartbeats, the delay growing to 600 ms
-    now += 50 * MS;
-    const uint64_t delay = i * 50ULL;        // 1 ms per second
-    if (heartbeat_sent_at(now - delay, &d)) {
-      accepted++;
-      node_on_can_rx(node, &(gate_frame_t){.addr = 0x111, .bus = 0, .len = 8});
-      node_on_can_rx(node, &(gate_frame_t){.addr = 0x222, .bus = 2, .len = 8});
-      if (delay > worst) worst = delay;
+  for (int i = 0; i < 5; i++) {
+    capture(&d);
+    run(400 * MS, -1);
+    CHECK(!give(&d));
+    heartbeat(1);
+  }
+  CHECK(info().session == session && info().stale == 5);
+  // and so do two late ones with a silence between them
+  start();
+  engage();
+  for (int i = 0; i < 2; i++) {
+    capture(&d);
+    run(1500 * MS, -1);
+    CHECK(!give(&d));
+  }
+  CHECK(info().session == session && info().stale == 2);
+
+  // an echo of before this session's WELCOME, and one newer than anything the bridge has sent
+  for (int newer = 0; newer < 2; newer++) {
+    start();
+    connect_phone(NULL);
+    now += 2 * MS;
+    echo_t += newer ? 1 : (uint64_t)-1;
+    echo_at = now;
+    capture(&d);
+    CHECK(!give(&d) && info().rx_bad == 1 && info().heartbeats == 0);
+  }
+
+  // an echo that cannot be true
+  start();
+  engage();
+  run(100 * MS, 1);
+  const uint32_t beats = info().heartbeats;
+  const uint64_t t = echo_t, at_t = echo_at;
+  const struct { uint64_t echo_t, echo_age; } bad[] = {
+    {0, 0},                                      // nothing echoed
+    {10000000ULL, now - 10000000ULL},            // before this session's WELCOME
+    {t + 1, 0},                                  // newer than anything sent
+    {t - 200 * MS, 200 * MS},                    // older than the echo already accepted
+    {t, now - t + 1 * MS},                       // longer ago than it was sent
+  };
+  for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+    echo_t = bad[i].echo_t;
+    echo_at = now - bad[i].echo_age;
+    capture(&d);
+    CHECK(!give(&d));
+    CHECK(info().rx_bad == i + 1);
+  }
+  CHECK(info().heartbeats == beats && info().stale == 0 && info().session == session);
+  echo_t = t;
+  echo_at = at_t;
+  capture(&d);
+  CHECK(give(&d));
+
+  // echo_age is bounded at 2 s, however true it is
+  for (int over = 0; over < 2; over++) {
+    start();
+    connect_phone(NULL);
+    car_runs = false;
+    const uint64_t echoed = echo_t, got = echo_at;
+    while (now - got < 2000 * MS - 5 * MS) {
+      now += 5 * MS;
+      node_poll(node);
     }
-    keep_sending();
-    node_poll(node);
+    now = got + 2000 * MS + (uint64_t)over;
+    echo_t = echoed;
+    echo_at = got;
+    capture(&d);
+    CHECK(give(&d) == !over);
   }
-  CHECK(accepted > 0 && worst >= 395 * MS && worst <= 405 * MS);  // 100 ms taken as drift, 300 ms allowed on top
 
-  // the 100 ms are counted from the session's quickest message, not from a HELLO that was held up
-  start();
-  datagram_t slow_hello;
-  hello_datagram(&slow_hello, key, ++nonce, now - 250 * MS);
-  CHECK(give(&slow_hello));
-  node_poll(node);
-  session = info().session;
-  seq = 0;
-  worst = 0;
-  for (uint32_t i = 0; i < 20 * 600; i++) {
-    now += 50 * MS;
-    const uint64_t delay = i * 50ULL;
-    if (heartbeat_sent_at(now - delay, &d) && delay > worst) worst = delay;
-    node_poll(node);
+  // A phone clock that runs fast by 900 ppm does not make a heartbeat younger than it is: 1.9 s after the echoed message
+  // the phone measures 1.7 ms too much, and a heartbeat 300 ms on the way is still too old. After 1.65 s its age can still
+  // come from the heartbeat before as well.
+  for (int i = 0; i < 4; i++) {
+    const uint64_t wait = (i & 1) ? 1900 * MS : 1650 * MS, way = (i & 2) ? 300 * MS : 290 * MS;
+    start();
+    engage();
+    run(100 * MS, 1);
+    const uint64_t old_t = echo_t, old_at = echo_at;
+    run(wait, -1);
+    const uint64_t extra = (now - old_at) * 9 / 10000;  // the phone measures a longer time
+    echo_t = old_t;
+    echo_at = old_at - extra;
+    uint8_t p[OPL_HEARTBEAT_LEN];
+    make(&d, key, OPL_HEARTBEAT, session, ++seq, now + extra, p, beat_payload(p, true));
+    run(way, -1);
+    CHECK(give(&d) == (way < 300 * MS));
+    CHECK(info().rx_bad == 0);
   }
-  CHECK(worst >= 395 * MS && worst <= 405 * MS);
+}
 
-  // drift down (a fast phone clock) is followed
+// Messages other than the heartbeat are dated by the newest accepted heartbeat.
+static void test_message_age(void) {
+  uint8_t list[OPL_MAX_PAYLOAD] = {0};
+  size_t used = 0;
+  const opl_can_frame_t steer = ford_steer(false);
+  CHECK(opl_can_append(list, sizeof(list), &used, &steer));
+  datagram_t d;
+  for (int held_ms = 0; held_ms <= 600; held_ms += 50) {
+    start();
+    engage();
+    heartbeat(1);
+    run(20 * MS, -1);
+    make(&d, key, OPL_CAN_TX, session, ++seq, now, list, used);
+    run((uint64_t)held_ms * MS, -1);
+    CHECK(give(&d) == (held_ms < 300));
+  }
+  // the heartbeat's own age is included
   start();
   engage();
-  uint64_t lead = 0;
-  for (int i = 0; i < 4000; i++) {
-    now += 50 * MS;
-    lead += 100;  // 0.2 %
-    CHECK(heartbeat_sent_at(now + lead, &d));
-    node_poll(node);
-  }
-  CHECK(info().stale == 0);
+  capture(&d);
+  run(200 * MS, -1);
+  CHECK(give(&d));
+  make(&d, key, OPL_CAN_TX, session, ++seq, now - 200 * MS + 50 * MS, list, used);  // made 50 ms after it, 150 ms ago
+  CHECK(give(&d));
+  run(160 * MS, -1);
+  make(&d, key, OPL_CAN_TX, session, ++seq, now - 310 * MS, list, used);
+  CHECK(!give(&d));
+  // without a heartbeat in the last second, or with a time far from it, nothing is dated
+  start();
+  engage();
+  heartbeat(1);
+  const uint64_t beat_at = now;
+  make(&d, key, OPL_CAN_TX, session, ++seq, now + 1000 * MS, list, used);
+  CHECK(give(&d));
+  make(&d, key, OPL_CAN_TX, session, ++seq, now + 1000 * MS + 1, list, used);
+  CHECK(!give(&d));
+  make(&d, key, OPL_CAN_TX, session, ++seq, now - 1000 * MS - 1, list, used);
+  CHECK(!give(&d));
+  run(1000 * MS, -1);
+  make(&d, key, OPL_CAN_TX, session, ++seq, beat_at + 1000 * MS, list, used);
+  CHECK(give(&d));
+  run(5 * MS, -1);
+  make(&d, key, OPL_CAN_TX, session, ++seq, beat_at + 1000 * MS, list, used);
+  CHECK(!give(&d));
+  CHECK(info().session == session);
+}
+
+static void test_other_version(void) {
+  start();
+  uint8_t reply[64];
+  datagram_t d, mine;
+  d.len = opl_encode_hello_as(d.data, sizeof(d.data), 1, now, 4321, key);
+  CHECK(!give(&d));
+  size_t n = node_version_reply(node, d.data, d.len, reply, sizeof(reply));
+  CHECK(n != 0 && reply[2] == OPL_VERSION && reply[3] == OPL_WELCOME && !memcmp(reply + OPL_HEADER_LEN, "\xe1\x10\0\0", 4));
+  run(100 * MS, -1);
+  CHECK(info().session == 0 && n_out == 0);
+  // one of our own version, a damaged one and a wrong key get nothing
+  hello_datagram(&mine, key, 5, now);
+  CHECK(node_version_reply(node, mine.data, mine.len, reply, sizeof(reply)) == 0);
+  CHECK(node_version_reply(node, d.data, d.len - 1, reply, sizeof(reply)) == 0);
+  d.len = opl_encode_hello_as(d.data, sizeof(d.data), 1, now, 4321, other_key);
+  CHECK(node_version_reply(node, d.data, d.len, reply, sizeof(reply)) == 0);
+  // only a HELLO is answered, so that two bridges cannot answer each other for ever
+  d.len = opl_encode_version_reply(d.data, sizeof(d.data), now, 1, key);
+  d.data[2] = 1;
+  uint8_t mac[32];
+  opl_hmac_sha256(key, OPL_KEY_LEN, d.data, d.len - OPL_TAG_LEN, mac);
+  memcpy(d.data + d.len - OPL_TAG_LEN, mac, OPL_TAG_LEN);
+  CHECK(node_version_reply(node, d.data, d.len, reply, sizeof(reply)) == 0);
+  // the heartbeat of the old session dates nothing in the next
+  start();
+  engage();
+  heartbeat(1);
+  connect_phone(NULL);
+  const uint8_t none[1] = {0};
+  CHECK(!send_in_session(OPL_CAN_TX, none, 1, NULL) && info().stale == 1);
+  // a running session is left alone
+  start();
+  engage();
+  d.len = opl_encode_hello_as(d.data, sizeof(d.data), 3, now, 9, key);
+  CHECK(!give(&d));
+  CHECK(node_version_reply(node, d.data, d.len, reply, sizeof(reply)) != 0);
+  CHECK(info().session == session && relay && status().controls_allowed && info().takeovers == 0);
+  // answers are limited like HELLOs
+  int answered = 0;
+  for (int i = 0; i < 200; i++) answered += node_version_reply(node, d.data, d.len, reply, sizeof(reply)) != 0;
+  CHECK(answered <= 20);
 }
 
 static void test_release_in_health(void) {
@@ -901,7 +1075,9 @@ int main(void) {
     test_can_tx_fields();
     test_hello_leftovers();
     test_rate_and_session_checks();
-    test_lateness();
+    test_heartbeat_age();
+    test_message_age();
+    test_other_version();
     test_release_in_health();
   } else {
     test_locked();

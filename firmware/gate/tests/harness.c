@@ -80,3 +80,12 @@ void th_corrupt_controls(int copy) {
 }
 void th_corrupt_mode(int copy, uint16_t mode) { ((copy == 0) ? &safety_a : &safety_b)->setup.current_safety_mode = mode; }
 void th_corrupt_redundant(void) { safety_b.state.gas_pressed_prev = !safety_b.state.gas_pressed_prev; }
+
+// The one call the host quiet rule makes into the safety code for a refused frame, for every entry of the transmit list.
+int th_tx_list_len(void) { return safety_a.setup.current_safety_config.tx_msgs_len; }
+bool th_fwd_probe_is_pure(int i) {
+  const SafetyCopy a = safety_a, b = safety_b;
+  const bool fault = safety_redundancy_fault;
+  (void)safety_fwd_hook(2, (int)safety_a.setup.current_safety_config.tx_msgs[i].addr);
+  return (memcmp(&a, &safety_a, sizeof(a)) == 0) && (memcmp(&b, &safety_b, sizeof(b)) == 0) && (fault == safety_redundancy_fault);
+}

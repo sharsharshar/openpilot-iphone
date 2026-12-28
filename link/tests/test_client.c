@@ -9,6 +9,8 @@ static uint64_t now;
 typedef struct {
   opl_rx_t rx;
   uint32_t session, seq, hellos, heartbeats, pings, models;
+  opl_heartbeat_t hb;
+  uint64_t hb_t_us;
   bool engaged, ping_due;
   opl_pong_t ping;
   uint64_t last_hb_us;
@@ -23,6 +25,7 @@ static void give(const uint8_t *b, size_t n, opl_event_t *ev) { opl_client_on_da
 
 // Returns the reply length, if any.
 static size_t peer_on(const uint8_t *b, size_t n, uint8_t *reply) {
+  if (b[2] != OPL_VERSION) return 0;  // the version 1 probe
   opl_msg_t m;
   CHECK(opl_decode(b, n, KEY, &m) == OPL_OK);
   uint8_t p[64];
@@ -39,7 +42,11 @@ static size_t peer_on(const uint8_t *b, size_t n, uint8_t *reply) {
   }
   CHECK(opl_rx_check(&P.rx, &m) == OPL_OK);
   if (m.type == OPL_HEARTBEAT) {
-    CHECK(opl_unpack_heartbeat(m.payload, m.len, &P.engaged));
+    opl_heartbeat_t hb;
+    CHECK(opl_unpack_heartbeat(m.payload, m.len, &hb));
+    P.engaged = hb.engaged;
+    P.hb = hb;
+    P.hb_t_us = m.t_us;
     P.heartbeats++;
     P.last_hb_us = now;
   } else if (m.type == OPL_MODEL_CMD) {
@@ -212,6 +219,114 @@ static void welcomes(void) {
   CHECK(ev.error == OPL_ERR_SESSION && opl_client_state(C) == OPL_CLIENT_CONNECTING);
 }
 
+// The heartbeat names the newest bridge message and how long this side has had it.
+static void echo(void) {
+  reset();
+  run(500, 50, true);
+  CHECK(P.hb.echo_t_us + P.hb.echo_age_us == P.hb_t_us && P.hb.echo_age_us < 101000);  // the peer's clock is ours here
+
+  // held back on the way: the age counts from the arrival, not from the send
+  uint8_t health[OPL_MAX_DATAGRAM], p[OPL_HEALTH_LEN], out[OPL_MAX_DATAGRAM], reply[OPL_MAX_DATAGRAM];
+  opl_health_t h;
+  memset(&h, 0, sizeof(h));
+  opl_pack_health(p, sizeof(p), &h);
+  const uint64_t sent = now;
+  const size_t hn = peer_send(OPL_HEALTH, p, sizeof(p), health);
+  now += 40000;
+  opl_event_t ev;
+  give(health, hn, &ev);
+  CHECK(ev.kind == OPL_EV_HEALTH);
+  now += 7000;
+  opl_client_alive(C, now, false);
+  size_t n;
+  const uint32_t before = P.heartbeats;
+  while ((n = opl_client_poll(C, now, out, sizeof(out))) > 0) (void)peer_on(out, n, reply);
+  CHECK(P.heartbeats == before + 1 && P.hb.echo_t_us == sent && P.hb.echo_age_us == 7000);
+
+  // a dropped datagram is not echoed
+  give(health, hn, &ev);
+  CHECK(ev.error == OPL_ERR_REPLAY);
+  now += 50000;
+  opl_client_alive(C, now, false);
+  while ((n = opl_client_poll(C, now, out, sizeof(out))) > 0) (void)peer_on(out, n, reply);
+  CHECK(P.hb.echo_t_us == sent && P.hb.echo_age_us == 57000);
+}
+
+// Poll for ms and answer every HELLO of 'version' with that version's WELCOME, as an old bridge does.
+static uint32_t old_bridge(uint32_t ms, uint8_t version, uint32_t *others) {
+  uint32_t answered = 0;
+  for (uint32_t i = 0; i < ms; i++) {
+    now += 1000;
+    uint8_t out[OPL_MAX_DATAGRAM], reply[OPL_MAX_DATAGRAM], type;
+    uint32_t nonce;
+    size_t n;
+    while ((n = opl_client_poll(C, now, out, sizeof(out))) > 0) {
+      if (out[2] != version || opl_peek_version(out, n, KEY, &type, &nonce) != version) {
+        (*others)++;
+        continue;
+      }
+      CHECK(type == OPL_HELLO);
+      // the version 1 WELCOME: the nonce, a session and the rest, with a header session
+      const opl_welcome_t w = {nonce, 77, 0, 3, 1};
+      uint8_t p[OPL_WELCOME_LEN];
+      opl_pack_welcome(p, sizeof(p), &w);
+      const size_t r = opl_encode(reply, sizeof(reply), OPL_WELCOME, 77, 1, now, p, sizeof(p), KEY);
+      reply[2] = version;
+      uint8_t mac[32];
+      opl_hmac_sha256(KEY, OPL_KEY_LEN, reply, r - OPL_TAG_LEN, mac);
+      memcpy(reply + r - OPL_TAG_LEN, mac, OPL_TAG_LEN);
+      opl_event_t ev;
+      give(reply, r, &ev);
+      CHECK(ev.kind == OPL_EV_VERSION && ev.error == OPL_ERR_VERSION);
+      answered++;
+    }
+  }
+  return answered;
+}
+
+static void other_version(void) {
+  reset();
+  uint32_t others = 0;
+  CHECK(old_bridge(700, 1, &others) == 0 && opl_client_state(C) == OPL_CLIENT_CONNECTING && opl_client_peer_version(C) == 0);
+  CHECK(old_bridge(400, 1, &others) == 1);  // the fifth HELLO is the version 1 probe
+  CHECK(opl_client_state(C) == OPL_CLIENT_VERSION_MISMATCH && opl_client_peer_version(C) == 1);
+  CHECK(old_bridge(10000, 1, &others) >= 9 && opl_client_state(C) == OPL_CLIENT_VERSION_MISMATCH);
+  opl_model_cmd_t cmd = {1, 0, 0, 15, 0, 1, 10};
+  uint8_t out[OPL_MAX_DATAGRAM];
+  CHECK(opl_client_model_cmd(C, now, &cmd, out, sizeof(out)) == 0);
+
+  // the bridge is updated: the state clears as soon as it answers in our version
+  run(300, 50, true);
+  CHECK(opl_client_state(C) == OPL_CLIENT_CONNECTED && opl_client_peer_version(C) == 0);
+
+  // and with nothing answering, the state does not stay
+  reset();
+  others = 0;
+  CHECK(old_bridge(1100, 1, &others) == 1);
+  run(2000, 0, false);
+  CHECK(opl_client_state(C) == OPL_CLIENT_VERSION_MISMATCH);
+  run(1000, 0, false);
+  CHECK(opl_client_state(C) == OPL_CLIENT_CONNECTING);
+
+  // an answer with the wrong nonce, or one made with another key, says nothing
+  uint8_t reply[64], type;
+  uint32_t nonce;
+  opl_event_t ev;
+  size_t n = 0;
+  while (!(n = opl_client_poll(C, now, out, sizeof(out)))) now += 1000;
+  CHECK(opl_peek_version(out, n, KEY, &type, &nonce) || (nonce = 41, true));
+  uint8_t other[OPL_KEY_LEN] = {0};
+  for (int which = 0; which < 2; which++) {
+    const size_t r = opl_encode_version_reply(reply, sizeof(reply), now, 12345, which ? other : KEY);
+    reply[2] = 9;
+    uint8_t mac[32];
+    opl_hmac_sha256(which ? other : KEY, OPL_KEY_LEN, reply, r - OPL_TAG_LEN, mac);
+    memcpy(reply + r - OPL_TAG_LEN, mac, OPL_TAG_LEN);
+    give(reply, r, &ev);
+    CHECK(ev.kind == OPL_EV_NONE && opl_client_state(C) == OPL_CLIENT_CONNECTING);
+  }
+}
+
 static void rtt_window(void) {
   reset();
   run(100, 50, true);
@@ -228,6 +343,8 @@ int main(void) {
   link_loss_and_replay();
   welcomes();
   rtt_window();
+  echo();
+  other_version();
   free(C);
   printf("test_client: %lu checks passed\n", checks);
   return 0;

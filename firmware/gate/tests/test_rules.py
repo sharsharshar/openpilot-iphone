@@ -90,7 +90,7 @@ class TestBoot(Base):
 
 class TestLocked(Base):
   def test_car_modes_refused(self):
-    for mode in (c.HONDA_NIDEC, c.TOYOTA, 4, 6, 8, 9, c.TESLA, 11, 13, 14, c.VW_MQB, 20, 23, 27, c.HYUNDAI_CANFD, 33, 34):
+    for mode in (c.HONDA_NIDEC, c.TOYOTA, 4, 6, 8, 9, c.TESLA, 11, 13, 14, c.VW_MQB, 20, 23, c.HYUNDAI_CANFD, 33, 34):
       with self.subTest(mode=mode):
         g = self.make(lib=LIB_LOCKED)
         g.events()
@@ -120,7 +120,7 @@ class TestLocked(Base):
 
 class TestModes(Base):
   def test_elm327_alloutput_and_unknown_never_selectable(self):
-    for mode in (c.ELM327, c.ALLOUTPUT, 5, 99, c.MG, 21, 0xFFFF):
+    for mode in (c.ELM327, c.ALLOUTPUT, c.BODY, 5, 99, c.MG, 21, 0xFFFF):
       for lib in (LIB, LIB_LOCKED):
         with self.subTest(mode=mode, locked=lib is LIB_LOCKED):
           g = self.make(lib=lib)
@@ -129,7 +129,7 @@ class TestModes(Base):
             self.assertEqual(err, c.ERR_MODE)
           else:
             self.assertIn(err, (c.ERR_MODE, c.ERR_LOCKED))
-          if mode in (c.ELM327, c.ALLOUTPUT):
+          if mode in (c.ELM327, c.ALLOUTPUT, c.BODY):
             self.assertEqual(err, c.ERR_MODE)
           self.assertSilent(g)
           self.assertEqual(g.tx(frame(0x7DF)), c.TX_SILENT)
