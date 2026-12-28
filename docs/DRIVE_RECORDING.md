@@ -23,3 +23,11 @@ at least once a second, and may end in the middle of a line if the app died. Unk
 Axes. openpilot device frame: x forward, y right, z down. Core Motion device frame: x to the right edge, y to the top
 edge, z out of the screen. In the mount (screen facing the driver, USB port to the driver's right) that makes
 openpilot x = -z, y = -y, z = -x of Core Motion, before the calibration angles.
+
+Values.
+- `status`: 0 uncalibrated, 1 calibrated, 2 invalid, 3 recalibrating. Angles and spreads are radians, smoothed.
+- `ax,ay,az` keep Core Motion's sign: face up at rest `az` is about -9.81.
+- `frame` is -1 for an unrecorded frame.
+- `v_ego` is `meta.json` `v_ego_without_fix` when there is no usable fix (3 s old or more, or `speed_acc` 2 m/s or worse).
+- After a crash `frames.csv` may name up to about 2 s of frames that are missing from the last movie.
+- `meta.json` may have more keys.
