@@ -1,5 +1,8 @@
 # ESP32 bridge firmware
 
+**Parked since 2026-12-28.** The car demo will use a red panda for control. The last full run of `tools/test.sh` was before the
+final change to `../node/node.c`; the host and simulator tests passed after it.
+
 `firmware/node` and `firmware/gate` with a platform layer for ESP-IDF 5.5.1. The same sources build for esp32, esp32s2,
 esp32s3, esp32c3, esp32c5, esp32c6 and esp32p4.
 

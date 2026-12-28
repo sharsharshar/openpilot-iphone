@@ -195,6 +195,17 @@ real phone. Use it only for correctness.
 [docs/DEVICE_DAY.md](docs/DEVICE_DAY.md) has the steps, from an empty Mac to a finished measurement, and then the first recorded
 drive. A free Apple ID is enough.
 
+## Order of work
+
+1. The driving model on the iPhone's Neural Engine through the private classes ([docs/DEVICE_DAY.md](docs/DEVICE_DAY.md)).
+2. A real car demo with a comma red panda for control. The panda runs comma's own firmware: CAN, the harness relay and
+   openpilot's safety limits.
+
+The ESP32 replacement for a panda (`firmware/gate`, `firmware/esp32`) is parked since 2026-12-28.
+
+Open: an iPhone app cannot open the panda's USB interface, so something has to carry the data between the two. The facts are in
+`experiments/car_link/RESEARCH.md`; nothing has been chosen.
+
 ## What this does not do yet
 
 - Nothing here has run on a real iPhone, a real ESP32 or in a car.
