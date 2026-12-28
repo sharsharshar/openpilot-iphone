@@ -1,6 +1,6 @@
 # Demo safety plan
 
-Read on 2026-12-27. **This is not legal advice. The owner's location is unknown.**
+Read on 2026-12-27, repo facts and section 2 added on 2026-12-28. **This is not legal advice. The owner's location is unknown.**
 
 Marks: a statement with a link or file is sourced. **[plan]** is my proposal, including every number without a source. **[inference]** is my reading of sources. Nothing here has been tested.
 
@@ -8,7 +8,7 @@ Marks: a statement with a link or file is sourced. **[plan]** is my proposal, in
 
 - NHTSA has an open investigation into comma's own devices: [PE26007](https://api.nhtsa.gov/investigations?offset=0&max=50&sort=openDate&order=desc), opened 2026-09-21. Five crashes into stopped or slow vehicles in the same lane, two of them with three deaths in total. It says it will also evaluate forks. It is an open investigation with no finding.
 - This project has no driver monitoring, no calibration and uses one camera (`README.md`, "What this deliberately does not do").
-- `MODEL_CMD` never sends CAN by itself (`link/PROTOCOL.md`). No car-specific code turns the model's output into car messages.
+- `MODEL_CMD` never sends CAN by itself (`link/PROTOCOL.md`). `control/` holds car-specific code for one platform, VW MQB (Jetta MK7 numbers), that turns the model's desired curvature into steering frames. It has never been connected to a car, nor to `firmware/gate` or `link/`, and nothing in the app produces several inputs it requires before it will engage, calibration among them (`control/README.md`).
 - The gate is written to build with car transmission locked (`GATE_CAR_TX_ENABLED 0` in `firmware/gate/gate.h`). Keep it that way through stage 2.
 - The phone app uses private Apple interfaces and can stop without warning **[inference]**. So can iOS, on heat or memory.
 
@@ -47,7 +47,7 @@ Against these **[inference]**: this project does not meet the driver monitoring 
 - **Physical switch back to stock.** One switch within reach of the safety driver that removes power from the intercept relay coil, so that the contacts join camera and car **[plan]**. It must work with the ESP32 hung. It does not replace the harder restore: ignition off, remove the harness, plug the camera back into its own connector. Unplugging only a harness box leaves the camera disconnected ([comma harness README](https://github.com/commaai/hardware/blob/master/harness/README.md)).
 - The stop button in the gate (`gate_set_estop`) is a second layer, in software. It is not the switch.
 - Do not switch from stock to intercept while moving **[plan]**. Switching to stock at any time is the safe direction, though the car may still log a camera fault **[inference]**.
-- Phone in Do Not Disturb, Auto-Lock off or the app holds the screen awake, nothing else running **[plan]**.
+- Phone in Do Not Disturb, Auto-Lock off (the app's live view does not hold the screen awake itself), nothing else running **[plan]**.
 
 ### Roles **[plan]**
 
@@ -59,7 +59,45 @@ Against these **[inference]**: this project does not meet the driver monitoring 
 
 One person cannot hold two of these.
 
-## 2. Stages
+## 2. The car's own safety functions
+
+While the relay intercepts, the camera side of the car reaches the rest only through the firmware, and the safety mode blocks some messages outright. The block starts when a car mode is entered, engaged or not, whether or not anything sends a replacement. It applies to the whole address, so every signal in a blocked message is lost unless the replacement carries it.
+
+**Per-car step, before stage 3 [plan].** Repeat for each car, safety mode and param:
+
+1. List the blocked addresses from the mode's transmit list (`check_relay`) and its forward hook in `opendbc/safety/modes/`.
+2. Look up every signal of those messages in the car's DBC. Note what the replacement sends for each.
+3. From the car's manual, DBC and wiring, find out which ECU sends automatic emergency braking (AEB), forward collision warning (FCW) and the lane functions, and on which side of the relay it sits.
+4. In the stage 1 log, confirm which messages are really on which side.
+5. Write down which functions stay, which go and which are unknown. Tell the safety driver.
+
+**Treat stock AEB, FCW and lane functions as unavailable until shown otherwise for that car [plan].** A message being forwarded does not show that the function works: forwarding adds delay, stops when the firmware stops forwarding, and the sending or receiving ECU may react to a missing or changed message by switching the function off. None of this was tested.
+
+A mode can block the message that carries AEB. In Honda Nidec mode, `0x1FA` (brake command) from the camera is forwarded only while the camera's own AEB request is set and its brake value is at least openpilot's (`modes/honda.h`).
+
+### VW Jetta (opendbc `VOLKSWAGEN_JETTA_MK7`, MQB)
+
+A likely fallback car. Derived from opendbc 38bf7e4 (`modes/volkswagen_mqb.h`, `safety.h`, `dbc/vw_mqb.dbc`, `car/volkswagen/`) and `control/`, and checked by running the gate on a computer with car transmission enabled: of all 11-bit addresses, only the three below are not forwarded. Never run against a car. opendbc lists the platform for 2019-23 only.
+
+opendbc's harness for this car is J533, at the CAN gateway, not at the camera (`values.py`). With it, the side behind the relay holds the camera and also the ACC radar.
+
+| Blocked | Direction | What the original carries (DBC) | What the replacement in `control/` sends | What is lost or unknown |
+|---|---|---|---|---|
+| `HCA_01` 0x126 | camera to car | Lane assist steering torque and status, steering wheel vibration, and Emergency Assist requests: ACC state (`EA_ACC_Sollstatus`), new target speed (`EA_ACC_Wunschgeschwindigkeit`), warning jerk to ESP (`EA_Ruckfreigabe`, `EA_Ruckprofil`) | openpilot torque and status. The Emergency Assist fields are zero or "no request". The vibration amplitude is zero | Stock lane keeping steering. Emergency Assist requests never reach the car |
+| `LDW_02` 0x397 | camera to car | Lane assist cluster texts, lane display, warning chime, vibration settings, warnings, distance and time to line crossing, status lamps, heated windscreen and fault flags | openpilot's lane display, lamps and "take over" text. With the J533 harness it copies nothing from the camera | Stock lane departure warnings, chime, texts and fault indication |
+| `LH_EPS_03` 0x09F | car to camera side (camera and radar) | Steering unit status: lane assist state, raw steering angle, driver torque and quality bit, steering type, `EPS_DSR_Status`, `EPS_AWA_Status`, angle quality bit | A copy in which, while openpilot steers, the driver torque can be a simulated value, so that Emergency Assist does not see hands off. `EPS_DSR_Status`, `EPS_AWA_Status` and both quality bits are zero. Sent only if configured with a factory lane assist camera | The camera side no longer sees the true driver torque, so its hands-off detection does not reflect the driver. How the camera and radar react to the zeroed fields is unknown |
+
+If `control/` is not running, nothing replaces any of the three.
+
+Forwarded, not blocked, from the camera side to the car:
+
+- `ACC_10` 0x117: FCW stages, AEB brake pre-fill, partial and full braking requests, and a steering torque offset request (`AWV_AWA_*`).
+- `ACC_15` 0x2A9: the FCW and AEB status and warning display.
+- The ACC messages and everything else.
+
+So in this stock ACC build the AEB request is not replaced, but with a J533 harness it crosses the ESP32 in software. **[inference]** "AWA" looks like an evasive steering assist; since `EPS_AWA_Status` is zeroed towards its sender, assume that function is gone. Whether AEB, FCW or Front Assist stay active with the relay intercepting is **not established**. openpilot longitudinal, which would also block the radar's ACC messages, exists only in `ALLOW_DEBUG` builds, which this gate refuses to compile. With a camera connector harness instead of J533, opendbc expects the radar on the car side; that wiring was not analysed here.
+
+## 3. Stages
 
 Do not skip a stage. Any change to the car port, safety code, gate, firmware or link sends you back to stage 0 **[plan]**. All entry conditions, abort criteria and pass numbers below are **[plan]**.
 
@@ -77,11 +115,11 @@ Do not skip a stage. Any change to the car port, safety code, gate, firmware or 
 - **Connected:** one transceiver on OBD-II, or a tap at the camera connector with no relay. Car in park, parking brake on, ignition on.
 - **Can go wrong:** the node disturbs the bus (see the ESP32 listen-only erratum in `CAR_INTERFACE.md`), an added terminator, a short while probing, flat 12 V battery, stored fault codes.
 - **Abort:** any new warning light or message. Disconnect, cycle ignition, read codes.
-- **Evidence:** a log with bit rate and message IDs, zero transmissions, no new codes before and after. For the camera bus: the steering message identified and checked for authentication.
+- **Evidence:** a log with bit rate and message IDs, zero transmissions, no new codes before and after. For the camera bus: the steering message identified and checked for authentication, and the messages of section 2 found on the expected side.
 
 ### Stage 2. Shadow mode: phone in a moving car, no output
 
-- **Entry:** legal mount position (section 4). Phone model output recorded to file. Someone other than the driver operates the phone.
+- **Entry:** legal mount position (section 5). Phone model output recorded to file. Someone other than the driver operates the phone.
 - **Connected:** the phone in its mount. Optionally the stage 1 listener, secured, listen only. No relay, no transmit wiring. The driver drives normally.
 - **Can go wrong:** distraction, mount falling into the footwell or an airbag path, phone overheating, view obstructed.
 - **Abort:** driver looks at the screen, phone or mount moves, temperature warning, any loose cable near pedals.
@@ -89,7 +127,7 @@ Do not skip a stage. Any change to the car port, safety code, gate, firmware or 
 
 ### Stage 3. Steering commands, car stationary
 
-- **Entry:** a car port with limits from opendbc and tests; calibration; a build with transmission enabled, made on purpose; stage 0 repeated with that build.
+- **Entry:** a car port with limits from opendbc and tests (`control/` has one for VW MQB, not yet joined to the gate or link); calibration; the per-car list of section 2; a build with transmission enabled, made on purpose; stage 0 repeated with that build.
 - **Connected:** full harness with relay and switch. Park, parking brake, wheels chocked. Private ground.
 - **Note:** many cars ignore steering commands when stopped. 62 of 342 upstream entries have a minimum steering speed.
 - **Wheels raised:** do not raise the car by default. If a test needs turning wheels, it needs rated stands on solid ground and someone who knows that car's lifting points and how its stability and parking systems react. **[inference]** Unequal wheel speeds can put driver assistance into fault.
@@ -99,7 +137,7 @@ Do not skip a stage. Any change to the car port, safety code, gate, firmware or 
 
 ### Stage 4. Closed private area, low speed
 
-- **Entry:** stage 3 evidence. Area closed to the public, with written permission of its owner, run-off room on every side, no people inside except driver and operator. Insurer consulted in writing (section 5). A safety driver who has practised overrides.
+- **Entry:** stage 3 evidence. Area closed to the public, with written permission of its owner, run-off room on every side, no people inside except driver and operator. Insurer consulted in writing (section 6). A safety driver who has practised overrides.
 - **Connected:** as stage 3, everything fixed down.
 - **Speed:** start at walking pace; raise only between runs; cap about 20 km/h unless the car needs more to accept commands, and then only with a larger area.
 - **Can go wrong:** sharp or late steering, no response to an obstacle (expected, see LIMITATIONS), app crash mid turn, driver trusting the system, spectators wandering in.
@@ -110,7 +148,7 @@ Do not skip a stage. Any change to the car port, safety code, gate, firmware or 
 
 Public roads with actuation are **not part of this plan** **[plan]**. Reasons: no driver monitoring, private interfaces, no validation comparable to comma's software-in-the-loop, hardware-in-the-loop and in-vehicle tests, an open federal investigation into the much more mature original, and unsettled law and insurance. A demo for an audience is shadow mode on a road, or stage 3 or 4 on private ground with spectators behind a barrier.
 
-## 3. Read aloud before every run **[plan]**
+## 4. Read aloud before every run **[plan]**
 
 Operator reads, driver answers "yes" to each.
 
@@ -125,8 +163,9 @@ Operator reads, driver answers "yes" to each.
 9. Phone is not hot, not charging in sun.
 10. Build is the logged version. Stage number is (say it).
 11. The area is clear.
+12. Treat the car's emergency braking, warnings and lane assist as off.
 
-## 4. Phone heat, battery and mounting law
+## 5. Phone heat, battery and mounting law
 
 ### Heat and battery
 
@@ -149,7 +188,7 @@ Mount strength, printed materials and airbag keep-outs are in `hardware/MOUNT_RE
 
 **[inference]** The openpilot camera position (high, centre of the windscreen) does not clearly fit any California exception for a phone running driving software. This matters from stage 2. A dashboard mount is the other wording in 23123.5.
 
-## 5. Testing driver assistance on public roads, insurance, warranty
+## 6. Testing driver assistance on public roads, insurance, warranty
 
 This matters for stage 2 lightly and for stage 5 heavily.
 

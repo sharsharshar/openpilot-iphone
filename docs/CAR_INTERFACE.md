@@ -1,6 +1,6 @@
 # Connecting to a car: facts
 
-Read on 2026-12-27. Car data comes from commaai/opendbc commit 38bf7e4 (2026-12-26) and commaai/panda commit ef55610 (2026-12-26). The phone side of the link is in `experiments/car_link/RESEARCH.md`.
+Read on 2026-12-27, parts rechecked on 2026-12-28. Car data comes from commaai/opendbc commit 38bf7e4 (2026-12-26) and commaai/panda commit ef55610 (2026-12-26). The phone side of the link is in `experiments/car_link/RESEARCH.md`.
 
 Marks: no mark means a source is named. **[inference]** is my reading, not a source. Nothing here was tried on a car or on ESP32 hardware.
 
@@ -17,7 +17,7 @@ A car that is not in opendbc is not a demo candidate. Adding one is a porting pr
 
 ### Counts by brand
 
-`opendbc/docs/CARS.md` lists 407 entries. An entry is a model, year range and option package, not a distinct vehicle. I computed the table from opendbc's own `get_all_car_docs()`. "CAN FD" means the platform has the brand's CAN FD flag (Hyundai `CANFD`, Ford `CANFD`, Honda `BOSCH_CANFD`, VW `MEB`) or a DBC message longer than 8 bytes. A car can use CAN FD framing without either, so confirm on the car. "2023+" means the year range includes 2023 or later.
+`opendbc/docs/CARS.md` lists 407 entries. An entry is a model, year range and option package, not a distinct vehicle. I computed the table from opendbc's own `get_all_car_docs()`. "CAN FD" means the platform has the brand's CAN FD flag (Hyundai `CANFD`, Ford `CANFD`, Honda `BOSCH_CANFD`, VW `MEB`) or, except for Ford, a DBC message longer than 8 bytes (no upstream entry depends on that second rule). Ford is counted by the flag alone: its classic CAN DBC holds long diagnostic frames. A car can use CAN FD framing without the flag, so confirm on the car. "2023+" means the year range includes 2023 or later.
 
 "Upstream" is comma's term for cars that engage in release openpilot. "Dashcam" cars have code but do not engage.
 
@@ -27,7 +27,7 @@ A car that is not in opendbc is not a demo candidate. Adding one is a porting pr
 | Toyota, Lexus | 81 | 69 | 0 | 15 | 0 | 0 | 3 | 9 |
 | VW, Audi, Skoda, SEAT, CUPRA, MAN, Porsche | 70 | 59 | 3 | 31 | 3 | 8 | 0 | 3 |
 | Honda, Acura | 62 | 47 | 9 | 22 | 9 | 1 | 12 | 2 |
-| Ford, Lincoln | 27 | 27 | 27 | 20 | 20 | 0 | 0 | 0 |
+| Ford, Lincoln | 27 | 27 | 10 | 20 | 10 | 0 | 0 | 0 |
 | Subaru | 20 | 10 | 0 | 1 | 0 | 9 | 0 | 1 |
 | Chrysler, Dodge, Jeep, Ram | 12 | 9 | 0 | 3 | 0 | 3 | 0 | 0 |
 | GM | 7 | 6 | 0 | 2 | 0 | 1 | 0 | 0 |
@@ -35,7 +35,7 @@ A car that is not in opendbc is not a demo candidate. Adding one is a porting pr
 | Tesla | 6 | 5 | 0 | 4 | 0 | 1 | 0 | 0 |
 | Nissan, Infiniti | 4 | 4 | 0 | 2 | 0 | 0 | 0 | 0 |
 | Peugeot, Rivian, BYD, MG, comma body | 7 | 3 | 0 | 2 | 0 | 4 | 0 | 0 |
-| Total | 407 | 342 | 74 | 150 | 65 | 33 | 17 | 15 |
+| Total | 407 | 342 | 57 | 150 | 55 | 33 | 17 | 15 |
 
 62 of the 342 upstream entries have a minimum steering speed above about 1 mph. Those will not steer when stopped. Check the car's row before planning a stationary test.
 
@@ -68,10 +68,11 @@ These avoid both CAN FD and SecOC according to opendbc flags. Verify the exact y
 - Honda, Acura: ADX 2025-26, MDX 2022-24, City (Brazil) 2023, Civic 2022-26 (sedan, hatchback, hybrids), HR-V 2023-27, Odyssey 2021-26, Passport 2019-25, Prelude 2026, Ridgeline 2017-26.
 - Toyota, Lexus: Camry and Camry Hybrid 2021-24, Highlander and Highlander Hybrid 2020-23, RAV4 and RAV4 Hybrid 2023-25, Corolla Cross (non-US) 2020-23, Corolla Cross Hybrid (Taiwan) 2026, Corolla Hybrid (South America) 2020-23, ES and ES Hybrid 2019-25, IS 2022-25, LC 2024-25, RC 2023, UX Hybrid 2019-24.
 - Hyundai, Kia, Genesis: Custin 2023, Elantra and Hybrid 2021-23, Kona Electric 2022-23, Santa Fe (all) 2021-23, Sonata and Hybrid 2020-23, Forte 2022-23, K5 2021-24, Stinger 2022-23, G70 2022-23.
+- Ford, Lincoln: Bronco Sport 2021-24, Explorer and Explorer Hybrid 2020-24, Kuga (also hybrids) 2020-23, Maverick and Maverick Hybrid 2023-24, Aviator (also plug-in) 2020-24. Other 2023+ Fords are CAN FD and use a different comma harness.
 - VW group: Arteon 2018-23, Atlas 2018-23, California 2021-23, Crafter 2017-24, Jetta and GLI 2019-23, Polo 2018-23, T-Roc 2018-23, Taos 2022-24, Tiguan 2018-24, Touran 2016-23, Audi Q3 2019-24, CUPRA and SEAT Ateca, Skoda Fabia, Kamiq, Karoq, Kodiaq, Scala, MAN TGE.
-- Others: Chevrolet Bolt EV and EUV 2022-23, Chrysler Pacifica 2021-25, Ram 1500 2019-24, Mazda CX-5 2022-25 and CX-9 2021-23, Nissan Altima 2019-24 and Leaf 2018-23, Subaru Crosstrek 2020-23, Rivian R1S and R1T 2022-24, Tesla Model 3 and Y 2019-25 (HW3 and HW4).
+- Others: Chevrolet Bolt EV and EUV 2022-23, Chrysler Pacifica 2021-23 and Pacifica Hybrid 2019-25, Ram 1500 2019-24, Mazda CX-5 2022-25 and CX-9 2021-23, Nissan Altima 2019-24 and Leaf 2018-23, Subaru Crosstrek 2020-23, Rivian R1S and R1T 2022-24, Tesla Model 3 and Y 2019-25 (HW3 and HW4).
 
-VW group note: 56 upstream entries use comma's J533 harness, which "plugs in at the CAN gateway under the dashboard", not at the camera (`opendbc/car/volkswagen/values.py`).
+VW group note: 56 upstream entries use comma's J533 harness, which "plugs in at the CAN gateway under the dashboard", not at the camera (`opendbc/car/volkswagen/values.py`). The Jetta is one of them. `control/` in this repo has VW MQB steering code with Jetta MK7 numbers, never connected to a car (`control/README.md`). What the relay blocks on that car is listed in `docs/DEMO_SAFETY.md`, section 2.
 
 ### Five-minute check on an unknown car
 
@@ -91,7 +92,9 @@ How to read the result **[inference]**:
 
 The port check cannot show that a car is usable. Only a listen at the camera connector can show which bus carries the steering messages and whether they carry authentication bytes.
 
-**Listen-only warning for ESP32.** ESP-IDF documents an erratum: in listen-only mode the ESP32, S2, S3 and C3 "will still transmit dominant bits when it detects an error". The workaround is the option `TWAI_ERRATA_FIX_LISTEN_ONLY_DOM`, default on (`components/driver/twai/Kconfig.twai`, v5.5.1). Check that it is set in the built `sdkconfig`, and verify on a bench before connecting to a car. The C5, C6 and P4 are not named in the erratum.
+**Listen-only warning for ESP32.** ESP-IDF documents an erratum: in listen-only mode the ESP32, S2, S3 and C3 "will still transmit dominant bits when it detects an error" (`components/driver/twai/Kconfig.twai`, v5.5.1). The workaround is the option `TWAI_ERRATA_FIX_LISTEN_ONLY_DOM`. Its Kconfig default is on, but it is defined only in the legacy `driver` component, so a project that uses the newer `esp_driver_twai` and does not pull `driver` into the build compiles the workaround out without any message. That was the case for this repo's firmware. The firmware in `firmware/esp32` must compile the workaround in and stop the build, with a compile-time check, if the option is missing on those four chips. This is a property of the build only: whether the pin then stays recessive under bus errors has not been measured. Check the built `sdkconfig.h` and test on a bench with injected errors before connecting to a car.
+
+**Listen-only on the C5.** The C5 is not named in that erratum but has its own bug: "ESP32C5 has a bug that the listen only mode don't work when there are other nodes sending ACK each other" (`components/esp_driver_twai/esp_twai_onchip.c`, v5.5.1, IDF-13059; the driver only logs a warning). A car bus normally has more than two nodes. Do not connect a C5 to a car until listen-only has passed a bench test with at least two other nodes exchanging frames. The C6 and P4 are not named in either.
 
 ## 2. Physical connection
 
@@ -126,11 +129,12 @@ A third-party review says the v3 box uses two analog switches (DG419LE), not a m
 
 ### ESP32 chips
 
-From `soc_caps.h` in ESP-IDF (v5.5.1 and master agree) and the ESP-IDF TWAI guides. TWAI is Espressif's name for its CAN controller. Every chip needs external transceivers.
+From `soc_caps.h` in ESP-IDF and the ESP-IDF TWAI guides. v5.5.1 and master (read 2026-12-28) agree on controller counts and CAN FD; the C5 FD flag is named `SOC_TWAI_SUPPORT_FD` in v5.5.1 and `SOC_TWAI_FD_SUPPORTED` on master. TWAI is Espressif's name for its CAN controller. Every chip needs external transceivers.
 
 | Chip | CAN controllers | CAN FD | USB OTG (can act as a USB device or host) | Wi-Fi / BLE | Datasheet |
 |---|---|---|---|---|---|
 | ESP32 | 1 | No. FD frames are seen as errors ([guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/twai.html)) | No | Yes / Yes | [PDF](https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf) |
+| ESP32-S2 | 1 | No | Yes | Yes / No | [PDF](https://www.espressif.com/sites/default/files/documentation/esp32-s2_datasheet_en.pdf) |
 | ESP32-S3 | 1 | No | Yes | Yes / Yes | [PDF](https://www.espressif.com/sites/default/files/documentation/esp32-s3_datasheet_en.pdf) |
 | ESP32-C3 | 1 | No | No (fixed USB serial/JTAG only) | Yes / Yes | [PDF](https://www.espressif.com/sites/default/files/documentation/esp32-c3_datasheet_en.pdf) |
 | ESP32-C6 | 2 | No | No (serial/JTAG only) | Yes / Yes | [PDF](https://www.espressif.com/sites/default/files/documentation/esp32-c6_datasheet_en.pdf) |
@@ -145,8 +149,8 @@ Channels needed by option **[inference]**:
 
 | Car | Without extra controllers |
 |---|---|
-| Classic CAN, intercept | C6, C5 or P4. ESP32 and S3 need one added controller |
-| CAN FD, intercept | C5. All others need two external FD controllers |
+| Classic CAN, intercept | C6, C5 (see its listen-only bug above) or P4. ESP32, S2, S3 and C3 need one added controller |
+| CAN FD, intercept | C5 (same bug). All others need two external FD controllers |
 | Listen only, one classic bus | any |
 
 ## 3. What can be done without choosing a car
@@ -165,4 +169,4 @@ Channels needed by option **[inference]**:
 | car harness for one car model (includes harness box) | $99 | [comma.ai/shop/car-harness](https://comma.ai/shop/car-harness) |
 | OBD-C cable, if not in the kit | $20 | [comma.ai/shop/obd-c-cable](https://comma.ai/shop/obd-c-cable) |
 
-Shipping is free in the US and $30 international. A red panda has USB only, so the ESP32 would need USB host mode (S2, S3 or P4). On an S3 the one USB OTG port would then be taken, so the phone link would have to be wireless **[inference]**. See `experiments/car_link/RESEARCH.md` for the protocol and the 2 s and 5 s heartbeat limits. The panda keeps its own firmware, relay control and limits, which a bare transceiver does not.
+Shipping is free in the US and $30 international. A red panda has USB only, so the ESP32 would need USB host mode (S2, S3 or P4). On an S2 or S3 the one USB OTG port would then be taken, so the phone link would have to be wireless **[inference]**. See `experiments/car_link/RESEARCH.md` for the protocol and the 2 s and 5 s heartbeat limits. The panda keeps its own firmware, relay control and limits, which a bare transceiver does not.

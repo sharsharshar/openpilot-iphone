@@ -2,7 +2,7 @@
 
 Facts and limits for a 3D printed windscreen mount (iPhone 17, base model) and an enclosure for an ESP32 with CAN transceivers. This file does not design the parts.
 
-Nothing here was tested on a phone, a printed part or a car. Web sources were read on 2026-12-27. Marks used:
+Nothing here was tested on a phone, a printed part or a car. Web sources were read on 2026-12-27; the drawing and code statements were rechecked on 2026-12-28. Marks used:
 
 - **Apple drawing**: read from Apple's drawing, millimetres.
 - **measured**: computed from a file with a script.
@@ -45,6 +45,11 @@ All from [D]. Camera 2 is taken to be the main (26 mm) camera because its cone i
 
 - Nothing may enter either camera cone. [D] note 3.
 - No magnets or magnetically permeable parts in x 0 to 26.06, y 0 to 43.62, through the whole thickness including side walls. [D] sheet 4. This protects autofocus and stabilisation.
+- No magnets on the back of the phone except MagSafe magnets. [D] note 7.
+- No magnetic or permeable material except MagSafe magnets from y 43.62 down, across the full width, to y 112.01 at the sides and an arc of radius 49.39 about the phone centre (lowest point about y 124). [D] sheet 4.
+- No metal, conductive or magnetic material in the 57.50 circle about the phone centre. [D] sheet 4. So nothing of ours goes there but a bought MagSafe part (my reading).
+- Compass keep-out: a small circle at x 54.33, y 142.88 (diameter not dimensioned). Notes 5 and 7 are attached to it. [D] sheet 4.
+- Two keep-outs for metal or conductive material near the top of the back, on the side away from the cameras, with cones of 80 and 120 deg: x 47.19 to 60.54, y 8.99 to 17.14, and x 38.60 to 64.46, y 15.40 to 24.44 (computed from the drawing's centres and sizes). Non-conductive material over them must be of uniform thickness. [D] sheet 4.
 - Relative magnetic permeability of any metal: 1.05 max. No metal touching the phone. [D] notes 1 and 5.
 - No metal or conductive material (so no carbon filled filament) near the antennas: the top end (to y 14.47, corners to y 26.96 and 36.34) and the bottom end (from y 135.15, corners from y 122.45 and 120.21). [D] sheet 4, [G] 4.9.
 
@@ -94,13 +99,13 @@ A magnet ring alone does not fix roll and can be knocked off. Use hard stops on 
 | Roll | never estimated, assumed zero, image not corrected |
 | Block to block spread that forces recalibration | pitch 4 deg, yaw 2 deg |
 | Initial camera height | 1.22 m |
-| To reach "calibrated" | at least 30 s of valid driving above 15 mph, fairly straight |
+| To reach "calibrated" | at least 25 s of accepted samples (5 blocks of 100 at 20 Hz), above 15 mph, fairly straight |
 
 Sign: positive pitch means the camera points down.
 
 ### The app as it is now
 
-`ios/OpenpilotPhone/Pipeline.swift` line 314 sets `rpy = [0, 0, 0]`. There is no calibration estimator in `ios/` or `core/` at the time of writing. So today the mount itself must aim the camera: level and straight ahead relative to the car.
+`warp` in `ios/OpenpilotPhone/Pipeline.swift` sets `rpy = [0, 0, 0]`. There is no calibration estimator in `ios/` or `core/` at the time of writing (`experiments/calibration` has a replay only, and `control/` expects a `calibration_ok` input that nothing produces). So today the mount itself must aim the camera: level and straight ahead relative to the car.
 
 ### Model frame inside the camera frame
 
@@ -171,9 +176,9 @@ Repository https://github.com/commaai/hardware at commit b8d1a1f. Measured from 
 
 ## 3. Which way round the phone goes
 
-- `FrameSource.swift` lines 57 to 150 (`CameraSource`) never set `videoRotationAngle`, `videoOrientation` or a rotation coordinator. It takes the back wide camera (line 95), preset 1280x720 (line 102), and passes the pixel buffer on unchanged (lines 144 to 149).
-- `Pipeline.swift` lines 302 to 338 (`warp`) take width and height from the buffer and use `cx = w/2`, `cy = h/2`. There is no rotation or flip. It assumes a landscape, upright picture.
-- `ios/project.yml` lines 57 and 58 lock the UI to portrait. That does not rotate camera buffers. In a landscape mount the on screen text will be sideways.
+- `CameraSource` in `FrameSource.swift` never sets `videoRotationAngle`, `videoOrientation` or a rotation coordinator. It takes the back wide camera, preset 1280x720, and passes the pixel buffer on unchanged.
+- `warp` in `Pipeline.swift` takes width and height from the buffer and uses `cx = w/2`, `cy = h/2`. There is no rotation or flip. It assumes a landscape, upright picture.
+- `ios/project.yml` locks the UI to portrait. That does not rotate camera buffers. In a landscape mount the on screen text will be sideways.
 - With no rotation set, the back camera delivers the sensor's native landscape picture. Apple defines `landscapeRight` as "top on the left" (https://developer.apple.com/documentation/avfoundation/avcapturevideoorientation.md). That the back camera's data output defaults to this is general knowledge and was **not verified** on a device.
 
 So: **the USB-C port points to the driver's right** (driver looking at the screen). The camera end is on the driver's left, and the lenses are in the upper half.
@@ -238,12 +243,12 @@ Dashboards in Arizona sun averaged 157 F (69 C) after one hour (search summary, 
 - Ambient use range 0 to 35 C. https://support.apple.com/en-us/118431 and [S].
 - When hot: charging slows or stops, the display dims or goes black, apps run slower, camera features may be disabled. Same page.
 - Capture can shut down under system pressure, including heat: https://developer.apple.com/documentation/avfoundation/avcapturedevice/systempressurestate-swift.class
-- The app reads neither `thermalState` nor `systemPressureState`, and does not set `isIdleTimerDisabled` (a locking screen would stop the camera). Both are outside the mount but matter for the demo.
+- The app's live view reads neither `thermalState` nor `systemPressureState`, and does not set `isIdleTimerDisabled` (a locking screen would stop the camera). Only the Neural Engine measurement run keeps the screen on and records `thermalState`. All of this is outside the mount but matters for the demo.
 - [G] 4.10: an accessory must cover at least the phone's temperature range.
 
 Cooling that keeps the camera clear (proposal):
 - Leave the back and screen open to air. Do not wrap the phone. A shade over the screen side helps.
-- A MagSafe fan cooler sits behind the phone, facing the road. Its 57.5 mm area ends about 15 mm from the main lens centre. From the 84 deg cone, a cooler of that diameter should stay under about 15 mm thick. This is an estimate that treats the cone tip as a point. Check the live picture.
+- A MagSafe fan cooler sits behind the phone, facing the road. Its 57.5 mm area ends about 20 mm from the main lens centre (48.8 mm between centres less 28.75). From the 84 deg cone, a cooler of that diameter could be about 20 mm thick; stay under 15 mm as a margin, because this estimate treats the cone tip as a point. Check the live picture.
 - Aiming a dash vent at the phone helps only with air conditioning on. Never aim a heater or defroster at it.
 - A fan adds vibration. Not measured.
 
@@ -318,6 +323,7 @@ The car supply is not a clean 12 V.
 | Phone size, mass | 149.61 x 71.45 x 7.95 mm, 177 g | [D], [S] | high |
 | Main lens centre | 13.62 from side, 31.34 from top end | [D] | high (which lens is main: inferred) |
 | Camera keep-out | 84 deg (main), 123 deg (other), no magnets in 26.06 x 43.62 | [D] | high |
+| Other keep-outs on the back | no magnets but MagSafe; no metal in the 57.5 circle; compass; two near the top; antennas | [D] | high |
 | MagSafe | centre 35.72 / 74.81, 54.1 / 46.0 ring | [D], [G] | high |
 | USB-C opening | 12.45 x 6.60, 14 mm clear outward | [D], [G] | high |
 | Port direction | driver's right | code read, Apple orientation convention | medium, check on device |
