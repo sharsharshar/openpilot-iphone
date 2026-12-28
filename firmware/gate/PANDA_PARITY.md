@@ -100,7 +100,8 @@ in `release_reason` (status and HEALTH). The times are compile-time constants in
 | `can_intercept` says no, asked before a car mode, before the relay closes and on every tick | | `GATE_REL_HARDWARE` |
 | Nothing received on bus 0, or nothing on bus 2 * | `GATE_BUS_QUIET_US` 500 ms | `GATE_REL_BUS_QUIET` |
 | Forwards towards one bus fail in a row * | `GATE_FWD_FAIL_MAX` 10 | `GATE_REL_FWD_FAIL` |
-| No host frame accepted and queued, so that the camera's messages reach the car again * | `GATE_HOST_QUIET_US` 1 s | `GATE_REL_HOST_QUIET` |
+| No host frame accepted and queued, so that the camera's messages reach the car again * (refused frames: below) | `GATE_HOST_QUIET_US` 1 s, `GATE_HOST_REFUSED_US` 5 s | `GATE_REL_HOST_QUIET` |
+| `SAFETY_BODY` is not selectable (`GATE_ERR_MODE`) | | |
 | Joined wires: the same frames arrive on bus 0 and bus 2. Latches `GATE_FAULT_RELAY_MALFUNCTION` | see below | `GATE_REL_FAULT` |
 | A car mode without a fresh heartbeat is refused; the e-stop makes the last heartbeat count no more | 300 ms | |
 
@@ -113,13 +114,38 @@ sides never count enough ids. It does not see a stuck relay on a bus with fewer 
 not receiving its own transmissions. Tested with addresses and lengths from opendbc's DBCs and made-up payloads, not with a
 recording of a car.
 
-Heartbeat age, worst case. The node takes the arrival time minus how much later than usual the heartbeat came. It cannot
-measure the delay itself, and it lets the "usual" drift up (clock drift) by 1 ms per second and by 100 ms in all. So
-controls end at the latest **300 ms + 100 ms + D** after the last heartbeat was sent, where D is the smallest one-way delay
-the session ever had (a few ms on a direct Wi-Fi link, but unknown to the node; a delay that was there the whole session is
-not seen at all). Without added delay it is 300 ms. The price of the cap: a bridge clock that runs faster than the phone's
-drops controls once the difference has grown by about 350 ms and ends the session at 400 ms (at 50 ppm after about 2 hours;
-not measured on any hardware).
+Heartbeat age, worst case. The node bounds each heartbeat's age from its echo of a bridge message (`link/PROTOCOL.md`,
+"Message age"), never below the true age for a phone clock up to 976 ppm fast. So controls end at the latest **300 ms**
+after the phone sent the last heartbeat the bridge accepted, plus the few ms until the gate is next called. The phone stops
+heartbeats 150 ms after its pipeline's last good step, so that is at most 450 ms after the step. The price: the age
+includes the delay of the echoed bridge message, and controls drop once the round trip nears 250 ms, or 200 ms when one
+heartbeat is lost (50 ms less for each one lost in a row).
+
+Refused frames and the host-quiet rule. "The host sends nothing" and "the mode refuses" are told apart. A refused, well
+formed frame at an address, bus and length of the mode's transmit list:
+
+* counts like an accepted one if the mode replaces that camera message (`check_relay`, bus 0) and `safety_fwd_hook` passes
+  it at the moment. Tesla in Autopark or Summon refuses every host frame and forwards the camera's, and keeps the relay.
+* otherwise puts the release off while such frames keep coming (1 s after the last), at most `GATE_HOST_REFUSED_US` (5 s)
+  after the last accepted frame. A Nissan Altima that is not engaged has its steering frame refused while the driver turns
+  the wheel; a turn of a few seconds keeps the mode, one that goes on for 5 s without an accepted frame still releases it.
+
+Frames outside the list never count. panda keeps the mode through all of these.
+
+`SAFETY_BODY` (comma's robot) cannot be selected: bus 0 only and nothing forwarded, so the bus-quiet rule released it
+500 ms after it was set.
+
+Modes and the bus-quiet rule. Every other selectable car mode was checked against what opendbc (pinned commit) names on
+buses 0 and 2 for each platform that uses it: safety RX checks, CarState and radar parsers, and the camera messages the
+mode replaces (`check_relay` on bus 0, which the camera sends on bus 2). Every platform has something on bus 2 by the last
+of these at least. Two groups rest on less than a named periodic message, and only a car can settle them:
+
+* Honda Bosch with a radar (ACURA_MDX_4G, ACURA_RDX_3G and others without blind spot monitoring): opendbc reads nothing on
+  bus 0, the powertrain is bus 1. Bus 0 is the radar side of ACC-CAN, to which opendbc's comment says B-CAN is forwarded.
+* GM with the ASCM harness: nothing is forwarded, and bus 2 is the chassis bus, on which opendbc reads nothing and only
+  sends the brake command. That it carries traffic is assumed.
+
+A platform whose bus 0 or bus 2 turns out silent for 500 ms cannot keep its mode.
 
 ## What the car sees
 
@@ -128,7 +154,8 @@ not measured on any hardware).
   state is exactly this.
 - **Relay intercepting, controls dropped** (stale link, brake, heartbeat mismatch). Forwarding goes on as on panda. The camera
   messages openpilot replaces stay blocked, so the car gets at those addresses only what the phone sends, and only inactive
-  commands pass. This lasts only while the host keeps sending: after 1 s without an accepted frame the relay is released.
+  commands pass. This lasts only while the host keeps sending: after 1 s without an accepted frame the relay is released
+  (up to 5 s if the mode is refusing the host's frames, see above).
 - **Phone gone, or its frame building dead**. Nothing arrives at the replaced addresses for up to 1 s, then the relay is
   released. panda keeps them blocked until the heartbeat timeout (up to 2 s ignition off, 5 s on), and for ever if only the
   frames stop. The car may show a lane-assist fault.
@@ -153,5 +180,5 @@ not measured on any hardware).
 - One task calls the gate. HAL callbacks must not call back into it.
 - Pass only data frames, in bus order, with classic DLC 9 to 15 turned into length 8. Set BRS per bus as panda does.
 - Send heartbeats well inside 300 ms and pass their age. After a stale drop the driver has to re-engage cruise.
-- A car mode needs a heartbeat first, and accepted host frames at least once a second to stay.
+- A car mode needs a heartbeat first, and host frames at least once a second to stay, accepted ones (see above).
 - Build `gate.c` with the flags in `CMakeLists.txt`. It refuses to compile for an MCU without `-fsingle-precision-constant`.

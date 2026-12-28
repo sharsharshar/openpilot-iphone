@@ -61,7 +61,7 @@ static void hmac_vectors(void) {  // RFC 4231 cases 1, 2, 3, 4, 6, 7
 
 static void golden(void) {
   uint8_t want[128], p[OPL_MODEL_CMD_LEN], out[OPL_MAX_DATAGRAM];
-  const size_t n = unhex("4f4c0120ddccbbaa07000000887766554433221114000000040302010000003f0000a0bf0000704101012a0051ea38c0c44849cac9a9ff26eae0a97c", want);
+  const size_t n = unhex("4f4c0220ddccbbaa07000000887766554433221114000000040302010000003f0000a0bf0000704101012a0002d96552a11fc69c12872d6d21248760", want);
   opl_model_cmd_t c = {0x01020304, 0.5f, -1.25f, 15.0f, 1, 1, 42};
   CHECK(opl_pack_model_cmd(p, sizeof(p), &c) == sizeof(p));
   CHECK(opl_encode(out, sizeof(out), OPL_MODEL_CMD, 0xAABBCCDD, 7, 0x1122334455667788ull, p, sizeof(p), KEY) == n);
@@ -69,7 +69,7 @@ static void golden(void) {
 
   // HEALTH as golden.py encodes it: flags controls_allowed, relay_intercept, ignition, locked
   uint8_t hw[128], hp[OPL_HEALTH_LEN];
-  const size_t hn = unhex("4f4c0114ddccbbaa0900000088776655443322113c00000006000100fdffffff4501080065000000660000006700000068000000690000006a0000006b0000006c0000006d0000006e0000006f00000070000000d9d5bb3609a9ae6f42be945bfef10e1e", hw);
+  const size_t hn = unhex("4f4c0214ddccbbaa0900000088776655443322113c00000006000100fdffffff4501080065000000660000006700000068000000690000006a0000006b0000006c0000006d0000006e0000006f00000070000000dacc4d17818f529ae88055f0070e58b5", hw);
   const opl_health_t h = {.mode = 6, .param = 1, .alternative_experience = -3, .controls_allowed = true, .relay_intercept = true,
                           .ignition = true, .locked = true, .release_reason = 8, .faults = 101, .tx_sent = 102, .tx_blocked = 103,
                           .rx_invalid = 104, .uptime_s = 105, .fwd_failed = 106, .link_rx_accepted = 107, .link_rx_bad = 108,
@@ -80,6 +80,43 @@ static void golden(void) {
   opl_health_t back;
   CHECK(opl_unpack_health(hw + OPL_HEADER_LEN, OPL_HEALTH_LEN, &back) && back.release_reason == 8 && back.fwd_failed == 106 &&
         back.uptime_s == 105 && back.link_model_cmds == 112 && back.ignition && !back.silent);
+
+  const opl_heartbeat_t hb = {true, 0x0102030405060708ull, 0x0a0b0c0du};
+  uint8_t bp[OPL_HEARTBEAT_LEN];
+  const size_t bn = unhex("4f4c0210ddccbbaa08000000887766554433221110000000010000000d0c0b0a080706050403020146d5b3f4b8f27f32eeddf6b66bfcdc81", want);
+  CHECK(opl_pack_heartbeat(bp, sizeof(bp), &hb) == OPL_HEARTBEAT_LEN);
+  CHECK(opl_encode(out, sizeof(out), OPL_HEARTBEAT, 0xAABBCCDD, 8, 0x1122334455667788ull, bp, sizeof(bp), KEY) == bn);
+  CHECK(memcmp(out, want, bn) == 0);
+}
+
+static void other_versions(void) {
+  uint8_t probe[64], reply[64], out[64];
+  const size_t pn = unhex("4f4c01010000000000000000630000000000000004000000efbeadde3119d324a9f6ac05e2b28bf659f4ee9a", probe), rn = unhex("4f4c02020000000000000000640000000000000004000000efbeaddeb3c34a94299474fa1ca415b5cbb9cb2c", reply);
+  CHECK(opl_encode_hello_as(out, sizeof(out), 1, 99, 0xdeadbeef, KEY) == pn && memcmp(out, probe, pn) == 0);
+  CHECK(opl_encode_version_reply(out, sizeof(out), 100, 0xdeadbeef, KEY) == rn && memcmp(out, reply, rn) == 0);
+  CHECK(opl_encode_version_reply(out, pn - 1, 100, 1, KEY) == 0);
+
+  uint8_t type = 0;
+  uint32_t nonce = 0;
+  CHECK(opl_peek_version(probe, pn, KEY, &type, &nonce) == 1 && type == OPL_HELLO && nonce == 0xdeadbeef);
+  opl_msg_t m;
+  CHECK(opl_decode(probe, pn, KEY, &m) == OPL_ERR_VERSION);
+  // our own version is not another one, and our own answer is not a message of this version
+  CHECK(opl_peek_version(reply, rn, KEY, &type, &nonce) == 0);
+  CHECK(opl_decode(reply, rn, KEY, &m) == OPL_ERR_FORMAT);
+  for (size_t cut = 0; cut < pn; cut++) CHECK(opl_peek_version(probe, cut, KEY, &type, &nonce) == 0);
+  for (size_t bit = 0; bit < pn * 8; bit++) {
+    memcpy(out, probe, pn);
+    out[bit / 8] ^= (uint8_t)(1u << (bit % 8));
+    CHECK(opl_peek_version(out, pn, KEY, &type, &nonce) == 0);
+  }
+  // only HELLO and WELCOME mean the same in every version
+  opl_encode_hello_as(out, sizeof(out), 1, 99, 5, KEY);
+  out[3] = OPL_HEARTBEAT;
+  uint8_t mac[32];
+  opl_hmac_sha256(KEY, OPL_KEY_LEN, out, OPL_HEADER_LEN + 4, mac);
+  memcpy(out + OPL_HEADER_LEN + 4, mac, OPL_TAG_LEN);
+  CHECK(opl_peek_version(out, pn, KEY, &type, &nonce) == 0);
 }
 
 // One valid datagram of every type.
@@ -130,11 +167,13 @@ static void round_trips(void) {
   m = dec(3);
   CHECK(opl_unpack_pong(m.payload, m.len, &po2) && po2.ping_seq == 77 && po2.ping_t_us == po.ping_t_us);
 
-  n = opl_pack_heartbeat(p, sizeof(p), true);
+  const opl_heartbeat_t hb = {true, 0x0102030405060708ull, 0x0a0b0c0du};
+  opl_heartbeat_t hb2;
+  n = opl_pack_heartbeat(p, sizeof(p), &hb);
   add(4, OPL_HEARTBEAT, OPL_FROM_PHONE, p, n);
-  bool engaged = false;
   m = dec(4);
-  CHECK(opl_unpack_heartbeat(m.payload, m.len, &engaged) && engaged);
+  CHECK(n == OPL_HEARTBEAT_LEN && opl_unpack_heartbeat(m.payload, m.len, &hb2) && hb2.engaged && hb2.echo_t_us == hb.echo_t_us &&
+        hb2.echo_age_us == hb.echo_age_us);
 
   opl_set_safety_t s = {20, 7, 9}, s2;
   n = opl_pack_set_safety(p, sizeof(p), &s);
@@ -224,7 +263,7 @@ static void damaged(void) {
     CHECK(opl_decode(S[i].b, n, wrong, &m) == OPL_ERR_TAG);
     // correctly tagged but bad header
     const struct { int off; uint8_t v; opl_err_t e; } bad[] = {
-      {0, 'X', OPL_ERR_MAGIC}, {2, 2, OPL_ERR_VERSION}, {3, 0x7f, OPL_ERR_FORMAT}, {22, 1, OPL_ERR_FORMAT}};
+      {0, 'X', OPL_ERR_MAGIC}, {2, OPL_VERSION + 1, OPL_ERR_VERSION}, {3, 0x7f, OPL_ERR_FORMAT}, {22, 1, OPL_ERR_FORMAT}};
     for (size_t b = 0; b < sizeof(bad) / sizeof(bad[0]); b++) {
       memcpy(x, S[i].b, n);
       x[bad[b].off] = bad[b].v;
@@ -308,8 +347,10 @@ static void payload_limits(void) {
   CHECK(opl_pack_model_cmd(p, OPL_MODEL_CMD_LEN - 1, &c) == 0);
   memset(p, 0, 8);
   p[0] = 2;
-  bool e;
-  CHECK(!opl_unpack_heartbeat(p, 4, &e));
+  opl_heartbeat_t hb;
+  CHECK(!opl_unpack_heartbeat(p, OPL_HEARTBEAT_LEN, &hb));  // engaged is 0 or 1
+  p[0] = 1;
+  CHECK(!opl_unpack_heartbeat(p, 4, &hb));                   // the version 1 payload
 
   opl_can_frame_t f;
   opl_can_iter_t it;
@@ -364,6 +405,7 @@ int main(void) {
   sha_vectors();
   hmac_vectors();
   golden();
+  other_versions();
   round_trips();
   damaged();
   replay_and_session();

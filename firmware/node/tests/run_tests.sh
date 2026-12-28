@@ -16,3 +16,17 @@ for tx in 1 0; do
     "$root/firmware/sim/car.c" "$root/link/opl_proto.c" "$root/link/opl_client.c" "$build/gate$tx.o" -o "$build/test_node$tx"
   "$build/test_node$tx"
 done
+
+# Long drives with a phone clock of its own and a bad network. Optimised: hours of simulated time.
+$CC $gate -Wall -Wextra -Werror $inc -I"$root/firmware/gate/vendor" -DGATE_CAR_TX_ENABLED=1 -c "$root/firmware/gate/gate.c" -o "$build/gate_drive.o"
+$CC -std=c11 -Wall -Wextra -Werror -O2 $inc -DGATE_CAR_TX_ENABLED=1 "$here/test_drive.c" "$root/firmware/node/node.c" \
+  "$root/firmware/sim/car.c" "$root/link/opl_proto.c" "$root/link/opl_client.c" "$build/gate_drive.o" -o "$build/test_drive"
+pids=""
+for i in 0 1 2 3; do
+  "$build/test_drive" "$i" 4 >"$build/drive$i.log" &
+  pids="$pids $!"
+done
+failed=0
+for p in $pids; do wait "$p" || failed=1; done
+cat "$build"/drive[0-3].log
+[ "$failed" = 0 ]

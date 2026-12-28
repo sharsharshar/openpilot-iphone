@@ -28,6 +28,9 @@ size_t node_size(void);                                                  // allo
 void node_init(node_t *n, const node_hal_t *hal, void *ctx, const uint8_t key[32], uint8_t can_bus_count);
 // Returns true if the datagram was accepted, so that the platform may then (and only then) adopt its sender as the peer.
 bool node_on_datagram(node_t *n, const uint8_t *buf, size_t len);
+// For a datagram that node_on_datagram did not accept: if it is an authentic HELLO of another protocol version, writes the
+// answer and returns its length, else 0. Send it to that datagram's sender without adopting it: no session is made.
+size_t node_version_reply(node_t *n, const uint8_t *buf, size_t len, uint8_t *out, size_t cap);
 void node_on_can_rx(node_t *n, const gate_frame_t *f);
 void node_poll(node_t *n);                                               // call every 1..20 ms
 

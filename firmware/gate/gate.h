@@ -79,6 +79,9 @@ void gate_get_status(gate_status_t *out);
 //   nothing was received on bus 0, or nothing on bus 2, for GATE_BUS_QUIET_US;
 //   GATE_FWD_FAIL_MAX forwards towards one bus failed in a row;
 //   gate_can_tx accepted and queued nothing for GATE_HOST_QUIET_US (so the camera's own messages reach the car again).
+//     A host the safety mode refuses is not gone. A refused frame that matches the mode's transmit list counts as accepted
+//     if the mode replaces that camera message but forwards it at the moment (Tesla in Autopark). Any other refused frame of
+//     the list only puts the release off while such frames keep coming, up to GATE_HOST_REFUSED_US after the last accepted one.
 // The clocks start when the relay closes. 0 turns a rule off.
 #ifndef GATE_BUS_QUIET_US
 #define GATE_BUS_QUIET_US 500000u
@@ -88,6 +91,9 @@ void gate_get_status(gate_status_t *out);
 #endif
 #ifndef GATE_HOST_QUIET_US
 #define GATE_HOST_QUIET_US 1000000u
+#endif
+#ifndef GATE_HOST_REFUSED_US
+#define GATE_HOST_REFUSED_US 5000000u
 #endif
 
 // Joined wires: with the relay open, bus 0 and bus 2 carry different traffic. A relay that did not open makes every frame

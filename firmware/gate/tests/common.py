@@ -19,7 +19,8 @@ sys.path.insert(0, str(OPENDBC))
 SILENT, HONDA_NIDEC, TOYOTA, ELM327, ALLOUTPUT, TESLA, NOOUTPUT, VW_MQB, HYUNDAI_CANFD, MG = 0, 1, 2, 3, 17, 10, 19, 15, 28, 38
 OK, ERR_LOCKED, ERR_MODE, ERR_FAULT, ERR_ESTOP, ERR_HARDWARE, ERR_HEARTBEAT = 0, -1, -2, -3, -4, -5, -6
 REL_NONE, REL_HOST, REL_HEARTBEAT, REL_ESTOP, REL_FAULT, REL_HARDWARE, REL_BUS_QUIET, REL_FWD_FAIL, REL_HOST_QUIET = range(9)
-BUS_QUIET_US, HOST_QUIET_US, FWD_FAIL_MAX = 500_000, 1_000_000, 10
+BUS_QUIET_US, HOST_QUIET_US, FWD_FAIL_MAX, HOST_REFUSED_US = 500_000, 1_000_000, 10, 5_000_000
+BODY, NISSAN = 27, 14
 GRACE_US, ECHO_US, SPAN_US, ECHO_COUNT, ECHO_ADDRS = 30_000, 5_000, 50_000, 8, 3
 # the release rules off: what is left is panda plus the stale link, e-stop and fault rules
 NO_RELEASE = ("GATE_BUS_QUIET_US=0u", "GATE_HOST_QUIET_US=0u", "GATE_FWD_FAIL_MAX=0u")
@@ -88,6 +89,8 @@ int th_sizeof_status(void);
 void th_corrupt_controls(int copy);
 void th_corrupt_mode(int copy, uint16_t mode);
 void th_corrupt_redundant(void);
+int th_tx_list_len(void);
+bool th_fwd_probe_is_pure(int i);
 """)
 
 

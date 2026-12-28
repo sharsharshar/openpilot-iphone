@@ -220,6 +220,7 @@ static struct {
   int beats_from;
   opl_health_t health;
   bool have_health;
+  uint64_t echo_t, echo_at;
 } phone;
 static const uint8_t KEY[OPL_KEY_LEN] = OPL_KEY_BYTES;
 
@@ -250,6 +251,10 @@ int stub_sendto(int s, const void *buf, size_t len, int flags, const struct sock
     phone.session = m.session;
     phone.seq = 0;
     phone.have_health = false;
+  }
+  if (m.session == phone.session) {  // the newest message of the bridge, which every heartbeat names
+    phone.echo_t = m.t_us;
+    phone.echo_at = (uint64_t)T;
   }
   if (m.type == OPL_HEALTH && m.session == phone.session) phone.have_health = opl_unpack_health(m.payload, m.len, &phone.health);
   return (int)len;
@@ -295,8 +300,9 @@ static void send_can(void) {
 static void phone_step(void) {
   if (!phone.alive || phone.session == 0) return;
   if (ms() % 50 == 0) {
-    uint8_t p[4];
-    say(OPL_HEARTBEAT, p, opl_pack_heartbeat(p, sizeof(p), car.cruise_engaged));
+    const opl_heartbeat_t beat = {car.cruise_engaged, phone.echo_t, (uint32_t)((uint64_t)T - phone.echo_at)};
+    uint8_t p[OPL_HEARTBEAT_LEN];
+    say(OPL_HEARTBEAT, p, opl_pack_heartbeat(p, sizeof(p), &beat));
   }
   if (phone.sends_can && ms() % 50 == 25) send_can();
 }

@@ -134,7 +134,10 @@ static bool transport_start(void) {
   const eth_mac_config_t mac_cfg = ETH_MAC_DEFAULT_CONFIG();
   eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
   phy_cfg.autonego_timeout_ms = 100;
-  const esp_eth_config_t eth = ETH_DEFAULT_CONFIG(esp_eth_mac_new_openeth(&mac_cfg), esp_eth_phy_new_dp83848(&phy_cfg));
+  esp_eth_config_t eth = ETH_DEFAULT_CONFIG(esp_eth_mac_new_openeth(&mac_cfg), esp_eth_phy_new_dp83848(&phy_cfg));
+  // QEMU does not reset its timers with the chip: an alarm of the periodic link check, left armed across a reset, can crash
+  // the next boot. The link is checked once at the start.
+  eth.check_link_period_ms = 3600000;
   esp_eth_handle_t handle = NULL;
   ESP_ERROR_CHECK(esp_eth_driver_install(&eth, &handle));
   ESP_ERROR_CHECK(esp_netif_attach(netif, esp_eth_new_netif_glue(handle)));
@@ -147,7 +150,7 @@ static bool transport_start(void) {
 // NULL: not worth the gate task's time.
 static QueueHandle_t sort_datagram(const net_packet_t *p) {
   const uint8_t *b = p->data;
-  if (p->len < OPL_HEADER_LEN + OPL_TAG_LEN || p->len > OPL_MAX_DATAGRAM || b[0] != 'O' || b[1] != 'L' || b[2] != OPL_VERSION) {
+  if (p->len < OPL_HEADER_LEN + OPL_TAG_LEN || p->len > OPL_MAX_DATAGRAM || b[0] != 'O' || b[1] != 'L' || (b[2] != OPL_VERSION && b[3] != OPL_HELLO)) {
     return NULL;
   }
   if (b[3] == OPL_HELLO) return hello_queue;

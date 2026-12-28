@@ -94,7 +94,7 @@ class Tesla(Car):
     esp_b = m.packer.make_can_msg_safety("ESP_B", 0, {"ESP_vehicleSpeed": s["speed"] * 3.6, "ESP_wheelSpeedsQF": 1,
                                                       "ESP_vehicleStandstillSts": int(s["speed"] <= 0.1)})
     return [m._speed_msg(s["speed"]), esp_b, m._angle_meas_msg(s["angle"]),
-            m._user_brake_msg(s["brake"]), m._user_gas_msg(s["gas"]), m._pcm_status_msg(s["cruise"]),
+            m._user_brake_msg(s["brake"]), m._user_gas_msg(s["gas"]), m._pcm_status_msg(s["cruise"], s.get("autopark", 0)),
             m.packer.make_can_msg_safety("UI_warning", 0, {}), m._long_control_msg(0, bus=2),
             m._angle_cmd_msg(0, False, increment_timer=False, bus=2)]
 

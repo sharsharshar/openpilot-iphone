@@ -20,7 +20,10 @@ typedef struct {
 
 opl_client_config_t opl_client_default_config(void);  // 200 ms, 1 s, 50 ms (20 Hz), 150 ms, 100 ms
 
-typedef enum { OPL_CLIENT_STOPPED = 0, OPL_CLIENT_CONNECTING = 1, OPL_CLIENT_CONNECTED = 2 } opl_client_state_t;
+typedef enum {
+  OPL_CLIENT_STOPPED = 0, OPL_CLIENT_CONNECTING = 1, OPL_CLIENT_CONNECTED = 2,
+  OPL_CLIENT_VERSION_MISMATCH = 3   // the bridge answered with another protocol version. Still saying HELLO.
+} opl_client_state_t;
 
 typedef enum {
   OPL_EV_NONE = 0,        // nothing for the caller (dropped datagram, or PING)
@@ -28,7 +31,8 @@ typedef enum {
   OPL_EV_HEALTH = 2,
   OPL_EV_CAR_STATE = 3,
   OPL_EV_CAN_RX = 4,      // can points into the datagram that was passed in: read it before reusing the buffer
-  OPL_EV_RTT = 5
+  OPL_EV_RTT = 5,
+  OPL_EV_VERSION = 6      // the bridge speaks another version (error is OPL_ERR_VERSION, state is OPL_CLIENT_VERSION_MISMATCH)
 } opl_event_kind_t;
 
 typedef struct {
@@ -58,6 +62,7 @@ void opl_client_init(opl_client_t *c, const opl_client_config_t *cfg, const uint
 void opl_client_start(opl_client_t *c, uint64_t now_us, uint32_t random);
 void opl_client_stop(opl_client_t *c);
 opl_client_state_t opl_client_state(const opl_client_t *c);
+uint8_t opl_client_peer_version(const opl_client_t *c);   // in OPL_CLIENT_VERSION_MISMATCH: the bridge's version
 
 // The pipeline finished a good step at at_us. Without this, no heartbeat is sent. engaged goes into the heartbeat.
 void opl_client_alive(opl_client_t *c, uint64_t at_us, bool engaged);

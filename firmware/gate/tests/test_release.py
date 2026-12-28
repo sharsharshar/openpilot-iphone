@@ -217,15 +217,16 @@ class TestHostQuiet(Base):
         self.assertReleased(g, c.REL_HOST_QUIET)
         self.assertFalse(g.status.heartbeat_lost)
 
-  def test_blocked_and_unqueued_frames_do_not_count(self):
-    for case in ("blocked", "queue full"):
+  def test_unlisted_and_unqueued_frames_do_not_count(self):
+    for case in ("unlisted address", "wrong bus", "wrong length", "queue full"):
       with self.subTest(case=case):
         g = self.closed()
         t = g.t
         for _ in range(99):
           self.step(g, host=False)
-          if case == "blocked":
-            self.assertEqual(g.tx(frame(0x123)), c.BLOCKED)
+          if case != "queue full":
+            addr, bus, n = {"unlisted address": (0x123, 0, 8), "wrong bus": (0x2E4, 1, 5), "wrong length": (0x2E4, 0, 8)}[case]
+            self.assertEqual(g.tx(frame(addr, bus, bytes(n))), c.BLOCKED)
           else:
             g.lib.th_set_fail_mask(1)
             self.assertEqual(g.tx(g.car.command(0, 0)), c.QUEUE_FULL)
@@ -247,6 +248,208 @@ class TestHostQuiet(Base):
       self.assertEqual(g.set_mode(c.TOYOTA, 73), c.OK)
     self.step(g, host=False)
     self.assertReleased(g, c.REL_HOST_QUIET)
+
+
+class TestHostRefused(Base):
+  """The host is alive and the safety mode says no."""
+  LKA = 0x2E4   # Toyota's steering: replaced by the host, so the camera's is blocked
+
+  def refused(self, g):
+    # steering torque with no steer request and no controls: refused, at a listed address
+    self.assertEqual(g.tx(frame(self.LKA, 0, b"\x80\x10\x00\x00\x00")), c.BLOCKED)
+
+  def test_refused_for_good(self):
+    g = self.closed()
+    t = g.t
+    for _ in range(c.HOST_REFUSED_US // 10_000 - 1):
+      self.step(g, host=False)
+      self.refused(g)
+    g.at(t + c.HOST_REFUSED_US - 1)
+    self.assertIntercepting(g)
+    g.advance(1)
+    self.assertReleased(g, c.REL_HOST_QUIET)
+
+  def test_counted_from_the_last_accepted_frame_and_an_accepted_one_restarts(self):
+    g = self.closed()
+    self.alive(g, 2 * c.SEC)
+    for _ in range(3):
+      for _ in range(400):
+        self.step(g, host=False)
+        self.refused(g)
+      self.assertIntercepting(g)
+      self.step(g)      # accepted
+    t = g.t
+    while g.t < t + c.HOST_REFUSED_US - 10_000:
+      self.step(g, host=False)
+      self.refused(g)
+    g.at(t + c.HOST_REFUSED_US)
+    self.assertReleased(g, c.REL_HOST_QUIET)
+
+  def test_refused_frames_that_stop(self):
+    for after in (100, 250):
+      with self.subTest(refused_steps=after):
+        g = self.closed()
+        for _ in range(after):
+          self.step(g, host=False)
+          self.refused(g)
+        last = g.t
+        self.alive(g, c.HOST_QUIET_US - 10_000, host=False)
+        g.at(last + c.HOST_QUIET_US - 1)
+        self.assertIntercepting(g)
+        g.advance(1)
+        self.assertReleased(g, c.REL_HOST_QUIET)
+
+  def test_refused_after_the_timer_wraps(self):
+    g = self.closed((1 << 32) - 3 * c.SEC)
+    self.alive(g, 1_000_000)
+    for _ in range(499):
+      self.step(g, host=False)
+      self.refused(g)
+    self.assertIntercepting(g)
+    self.step(g, host=False)
+    self.assertReleased(g, c.REL_HOST_QUIET)
+
+  def test_rubbish(self):
+    import random
+    rng = random.Random(7)
+    g = self.closed()
+    t = g.t
+    while g.status.relay_intercept and g.t < t + 10 * c.SEC:
+      self.step(g, host=False)
+      for _ in range(4):
+        addr = rng.choice([rng.randrange(0x800), rng.randrange(0x800, 0x20000000)])
+        n = rng.randrange(9)
+        if addr in (0x191, 0x2E4, 0x343, 0x412, 0x131):
+          continue
+        g.tx(frame(addr, rng.randrange(3), bytes(rng.getrandbits(8) for _ in range(n))))
+    self.assertEqual(g.t - t, c.HOST_QUIET_US)
+    self.assertReleased(g, c.REL_HOST_QUIET)
+
+  def test_the_probe_reads_only(self):
+    from opendbc.car.structs import CarParams
+    seen = 0
+    for mode in range(40):
+      for param in (0, 1, 2, 8, 32, 73):
+        g = self.make()
+        g.hb()
+        if g.lib.gate_set_mode(mode, param) != c.OK:
+          continue
+        for i in range(g.lib.th_tx_list_len()):
+          self.assertTrue(g.lib.th_fwd_probe_is_pure(i), (mode, param, i))
+          seen += 1
+    self.assertGreater(seen, 200)
+
+
+class TestTeslaAutopark(Base):
+  def drive(self, g, car, s, ms, park, host=True):
+    results = {}
+    for i in range(ms // 10):
+      g.advance(10_000)
+      g.hb()
+      if i % 10 == 0:
+        for msg in car.background(s):
+          g.rx(msg)
+        g.rx(car.m._pcm_status_msg(False, car.m.autopark_states["SELFPARK_STARTED"] if park else 0))
+      if host and i % 2 == 0:
+        r = g.tx(car.command(0, 0))
+        results[r] = results.get(r, 0) + 1
+      g.tick()
+    return results
+
+  def test_sixty_seconds_of_autopark(self):
+    g = self.make()
+    g.lib.gate_set_ignition_line(True)
+    car, s = cars.Tesla(), cars.new_state()
+    s["speed"] = 0.0
+    self.assertEqual(g.set_mode(car.mode, car.param), c.OK)
+    self.drive(g, car, s, 3000, False)
+    self.assertEqual(self.drive(g, car, s, 60_000, True), {c.BLOCKED: 3000})
+    st = g.status
+    self.assertEqual((st.mode, st.relay_intercept, st.faults), (car.mode, True, 0))
+    self.assertEqual(self.drive(g, car, s, 3000, False), {c.SENT: 150})
+    self.assertTrue(g.status.relay_intercept)
+
+  def test_a_forwarded_message_the_mode_does_not_replace_only_puts_it_off(self):
+    g = self.make()
+    g.lib.gate_set_ignition_line(True)
+    car, s = cars.Tesla(), cars.new_state()
+    s["speed"] = 0.0
+    self.assertEqual(g.set_mode(car.mode, car.param), c.OK)
+    self.drive(g, car, s, 3000, False)
+    t = None
+    while g.status.relay_intercept:
+      g.advance(10_000)
+      g.hb()
+      for msg in car.background(s):
+        g.rx(msg)
+      self.assertIn(g.tx(car.m._long_control_msg(0)), (c.BLOCKED, c.TX_SILENT))   # stock longitudinal: only cancel
+      t = g.t if t is None else t
+      g.tick()
+      self.assertLess(g.t - t, 2 * c.HOST_REFUSED_US)
+    self.assertEqual(g.status.release_reason, c.REL_HOST_QUIET)
+    self.assertGreater(g.t - t, c.HOST_REFUSED_US - 100_000)
+
+  def test_a_silent_host_is_released_in_autopark_too(self):
+    g = self.make()
+    g.lib.gate_set_ignition_line(True)
+    car, s = cars.Tesla(), cars.new_state()
+    s["speed"] = 0.0
+    self.assertEqual(g.set_mode(car.mode, car.param), c.OK)
+    self.drive(g, car, s, 3000, False)
+    self.drive(g, car, s, 2000, True)
+    self.drive(g, car, s, 1500, True, host=False)
+    self.assertEqual((g.status.relay_intercept, g.status.release_reason), (False, c.REL_HOST_QUIET))
+
+
+class TestNissanTurningWheel(Base):
+  """Altima: openpilot sends only the steering frame. Not engaged it repeats the measured angle, and the gate refuses one
+  that trails a turning wheel."""
+  def run_wheel(self, turn_ms, lag_ms, rate=150):
+    from opendbc.safety.tests import test_nissan
+    from opendbc.safety.tests.common import CANPackerSafety
+    m = test_nissan.TestNissanSafetyAltEpsBus.__new__(test_nissan.TestNissanSafetyAltEpsBus)
+    m.packer = CANPackerSafety(m.DBC)
+    g = self.make()
+    g.lib.gate_set_ignition_line(True)
+    self.assertEqual(g.set_mode(c.NISSAN, 1), c.OK)
+    angles, angle, results = [], 0.0, {}
+    for k in range(200 + turn_ms // 10 + 200):
+      g.advance(10_000)
+      g.hb()
+      if 200 <= k < 200 + turn_ms // 10:
+        angle += rate * 0.01
+      angles.append(angle)
+      for msg in (m._angle_meas_msg(angle), m._speed_msg(2), m._pcm_status_msg(False), m._user_brake_msg(0), m._user_gas_msg(0)):
+        g.rx(msg)
+      g.rx(frame(0x100, 2, k.to_bytes(8, "little")))
+      r = g.tx(m._angle_cmd_msg(angles[max(0, k - lag_ms // 10)], False))
+      results[r] = results.get(r, 0) + 1
+      g.tick()
+      if not g.status.relay_intercept:
+        return (k - 200) * 10, results, g.status.release_reason
+    return None, results, g.status.release_reason
+
+  def test_turns_of_three_seconds_keep_the_mode(self):
+    for lag in (60, 80, 100):
+      with self.subTest(lag_ms=lag):
+        released, results, _ = self.run_wheel(3000, lag)
+        self.assertIsNone(released)
+        self.assertGreater(results[c.BLOCKED], 100)   # more than the 1 s rule alone would have borne
+
+  def test_a_wheel_that_never_stops_turning_releases(self):
+    released, results, reason = self.run_wheel(8000, 80, rate=40)
+    self.assertEqual(reason, c.REL_HOST_QUIET)
+    self.assertTrue(c.HOST_REFUSED_US // 1000 - 20 <= released <= c.HOST_REFUSED_US // 1000 + 200, released)
+
+
+class TestBodyMode(Base):
+  def test_refused(self):
+    g = self.make()
+    g.hb()
+    g.events()
+    self.assertEqual(g.lib.gate_set_mode(c.BODY, 0), c.ERR_MODE)
+    self.assertEqual((g.status.mode, g.status.relay_intercept), (c.SILENT, False))
+    self.assertNotIn("R", g.events())
 
 
 class TestConstantsAtZero(Base):

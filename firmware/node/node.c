@@ -8,9 +8,11 @@
 #define HEALTH_MIN_GAP_US 10000U        // between HEALTHs sent because something changed
 #define CAN_FLUSH_US 5000U
 #define HELLO_MEMORY 64U                // connection attempts whose HELLOs are remembered
-#define MAX_AGE_US GATE_LINK_STALE_US   // how much later than usual a command may arrive
-#define STALE_RESET_US 1000000U         // only late messages for this long: end the session
-#define BASE_RISE_MAX_US 100000         // the lateness baseline ends at most this far above the session's quickest message
+#define MAX_AGE_US GATE_LINK_STALE_US   // how old a message may be
+#define STALE_RESET_US 1000000U         // only old messages for this long: end the session
+#define ECHO_AGE_MAX_US 2000000U        // the phone gives up a silent link after 1 s
+#define CARRY_MAX_US 2000000U           // how long a heartbeat's age may build on the one before it
+#define BEAT_RECENT_US 1000000U         // how long a heartbeat dates the phone's other messages
 
 typedef struct {
   uint64_t level, at_us;  // level in millionths of a token
@@ -31,9 +33,11 @@ struct node {
   struct { uint32_t nonce; uint64_t t_us; } seen[HELLO_MEMORY];
   uint32_t seen_count, seen_next;
 
-  int64_t base_offset;    // smallest (our clock - phone clock) seen lately
-  int64_t floor_offset;   // smallest in the session
-  uint64_t base_at_us, stale_since_us;
+  uint64_t welcome_t_us, last_tx_t_us, echo_t_us;   // our clock: WELCOME, newest message sent, newest echo accepted
+  uint64_t beat_t_us, beat_rx_us, beat_age_us;      // newest accepted heartbeat: phone clock, our clock, its age then
+  bool beat_seen;
+  uint64_t beat_echo_us;  // our clock: when that age last came from an echo and not from the heartbeat before
+  uint64_t stale_since_us, stale_last_us;
 
   uint64_t last_health_us, next_health_us, last_heartbeat_us;
   uint32_t link_release_us;
@@ -85,9 +89,11 @@ static void send_msg(node_t *n, uint8_t type, const uint8_t *payload, size_t len
     end_session(n);
     return;
   }
-  const size_t size = opl_encode(n->out, sizeof(n->out), type, n->rx.session, n->tx_seq + 1, now_us(n), payload, len, n->key);
+  const uint64_t t = now_us(n);
+  const size_t size = opl_encode(n->out, sizeof(n->out), type, n->rx.session, n->tx_seq + 1, t, payload, len, n->key);
   if (size) {
     n->tx_seq++;
+    n->last_tx_t_us = t;
     n->hal.send_datagram(n->ctx, n->out, size);
   }
 }
@@ -168,7 +174,15 @@ void node_get_info(const node_t *n, node_info_t *out) {
   out->session = n->rx.session;
 }
 
-static bool on_hello(node_t *n, const opl_msg_t *m, uint64_t now) {
+size_t node_version_reply(node_t *n, const uint8_t *buf, size_t len, uint8_t *out, size_t cap) {
+  uint8_t type;
+  uint32_t nonce;
+  if (len > OPL_HEADER_LEN + 64 + OPL_TAG_LEN || len < OPL_HEADER_LEN + OPL_TAG_LEN || buf[2] == OPL_VERSION || buf[3] != OPL_HELLO ||
+      !bucket_take(&n->hello_bucket, now_us(n))) return 0;
+  return opl_peek_version(buf, len, n->key, &type, &nonce) ? opl_encode_version_reply(out, cap, now_us(n), nonce, n->key) : 0;
+}
+
+static bool on_hello(node_t *n, const opl_msg_t *m) {
   uint32_t nonce;
   if (!opl_unpack_hello(m->payload, m->len, &nonce)) {
     n->info.rx_bad++;
@@ -210,27 +224,52 @@ static bool on_hello(node_t *n, const opl_msg_t *m, uint64_t now) {
   n->welcome_nonce = nonce;
   n->can_used = 0;
   n->stale_since_us = 0;
-  n->base_offset = (int64_t)(now - m->t_us);
-  n->floor_offset = n->base_offset;
-  n->base_at_us = now;
+  n->beat_seen = false;
   return true;
 }
 
-// Phone and bridge clocks are not synchronised, so only the change in their difference says anything. Returns how much
-// later than the quickest recent message this one is. The baseline may rise by 1 ms per second (clock drift), and in all
-// by no more than BASE_RISE_MAX_US, so that a delay that grows slowly is seen too.
-static uint64_t lateness(node_t *n, uint64_t t_us, uint64_t now) {
-  const int64_t offset = (int64_t)(now - t_us);
-  int64_t base = (int64_t)((uint64_t)n->base_offset + (now - n->base_at_us) / 1000U);
-  const int64_t cap = (int64_t)((uint64_t)n->floor_offset + BASE_RISE_MAX_US);
-  if (base > cap) base = cap;
-  if (offset <= base) {
-    n->base_offset = offset;
-    n->base_at_us = now;
-    if (offset < n->floor_offset) n->floor_offset = offset;
-    return 0;
+// Phone and bridge clocks are not synchronised and are never compared. A heartbeat names one of our own messages and says
+// how long the phone has had it, so on our clock it was sent no earlier than echo_t_us + echo_age_us. The age this gives is
+// the heartbeat's own delay plus that of the echoed message. Returns false if the echo cannot be true.
+// The heartbeat before gives a second limit: its age, plus the time since it arrived, less the time between the two on the
+// phone. The smaller one counts, so a short hold on the way down alone does not make a prompt heartbeat look old. Without a
+// smaller echo age for CARRY_MAX_US the echo counts again, so a jump of the phone's clock cannot be carried on for long.
+static bool beat_age(const node_t *n, const opl_heartbeat_t *h, uint64_t t_us, uint64_t now, uint64_t *age, bool *carried) {
+  if (n->welcome_pending || h->echo_t_us < n->welcome_t_us || h->echo_t_us < n->echo_t_us || h->echo_t_us > n->last_tx_t_us ||
+      h->echo_t_us > now || h->echo_age_us > ECHO_AGE_MAX_US) return false;
+  // 1/1024 more, so that a phone clock running up to 976 ppm fast cannot make the heartbeat look newer than it is
+  const uint64_t since_echo = now - h->echo_t_us + (h->echo_age_us >> 10);
+  if (since_echo < h->echo_age_us) return false;
+  *age = since_echo - h->echo_age_us;
+  if (n->beat_seen && t_us > n->beat_t_us && now - n->beat_echo_us <= CARRY_MAX_US) {
+    const uint64_t apart = t_us - n->beat_t_us;
+    const uint64_t since_sent = n->beat_age_us + (now - n->beat_rx_us) + (apart >> 10);
+    if (since_sent >= apart && since_sent - apart < *age) {
+      *age = since_sent - apart;
+      *carried = true;
+    }
   }
-  return (uint64_t)offset - (uint64_t)base;
+  return true;
+}
+
+// Every other message is dated by the newest accepted heartbeat: the phone's clock is only used for the short time between
+// the two. False without a recent heartbeat.
+static bool dated_age(const node_t *n, uint64_t t_us, uint64_t now, uint64_t *age) {
+  if (!n->beat_seen || now - n->beat_rx_us > BEAT_RECENT_US) return false;
+  const int64_t after = (int64_t)(t_us - n->beat_t_us);
+  if (after > (int64_t)BEAT_RECENT_US || after < -(int64_t)BEAT_RECENT_US) return false;
+  const int64_t a = (int64_t)(n->beat_age_us + (now - n->beat_rx_us)) - after;
+  *age = a > 0 ? (uint64_t)a : 0;
+  return true;
+}
+
+// A message that is too old is dropped and changes nothing. After a second of only such messages the session ends.
+static void drop_old(node_t *n, uint64_t now) {
+  n->info.rx_replay++;
+  n->info.stale++;
+  if (n->stale_since_us == 0 || now - n->stale_last_us >= STALE_RESET_US) n->stale_since_us = now;
+  n->stale_last_us = now;
+  if (now - n->stale_since_us >= STALE_RESET_US) end_session(n);
 }
 
 static void on_set_safety(const opl_set_safety_t *v) {
@@ -292,7 +331,7 @@ bool node_on_datagram(node_t *n, const uint8_t *buf, size_t len) {
     n->info.rx_bad++;
     return false;
   }
-  if (hello) return on_hello(n, &m, now);
+  if (hello) return on_hello(n, &m);
 
   // The bridge never sends PING, so a PONG can only be its own, reflected. It must not move the sequence window.
   if (m.type == OPL_PONG) {
@@ -307,16 +346,24 @@ bool node_on_datagram(node_t *n, const uint8_t *buf, size_t len) {
     else n->info.rx_bad++;
     return false;
   }
-  const uint64_t late = lateness(n, m.t_us, now);
-  if (late <= MAX_AGE_US) {
-    n->stale_since_us = 0;
-  } else if (m.type != OPL_PING) {  // a late PING is still answered, so that the phone can measure the delay
+  opl_heartbeat_t beat = {0};
+  uint64_t age = 0;
+  bool carried = false;
+  if (m.type == OPL_HEARTBEAT) {
+    if (!opl_unpack_heartbeat(m.payload, m.len, &beat) || !beat_age(n, &beat, m.t_us, now, &age, &carried)) {
+      n->info.rx_bad++;
+      return false;
+    }
+  } else if (m.type != OPL_PING && !dated_age(n, m.t_us, now, &age)) {  // a PING changes nothing, so it needs no age
     n->info.rx_replay++;
     n->info.stale++;
-    if (n->stale_since_us == 0) n->stale_since_us = now;
-    else if (now - n->stale_since_us >= STALE_RESET_US) end_session(n);
     return false;
   }
+  if (age >= MAX_AGE_US) {
+    drop_old(n, now);
+    return false;
+  }
+  if (m.type != OPL_PING) n->stale_since_us = 0;
   n->rx = rx;
   n->info.rx_accepted++;
 
@@ -327,15 +374,17 @@ bool node_on_datagram(node_t *n, const uint8_t *buf, size_t len) {
       send_msg(n, OPL_PONG, p, opl_pack_pong(p, sizeof(p), &pong));
       break;
     }
-    case OPL_HEARTBEAT: {
-      bool engaged;
-      if (opl_unpack_heartbeat(m.payload, m.len, &engaged)) {
-        gate_heartbeat(engaged, (uint32_t)late);
-        n->info.heartbeats++;
-        n->last_heartbeat_us = now - late;
-      }
+    case OPL_HEARTBEAT:
+      n->echo_t_us = beat.echo_t_us;
+      n->beat_seen = true;
+      n->beat_t_us = m.t_us;
+      n->beat_rx_us = now;
+      n->beat_age_us = age;
+      if (!carried) n->beat_echo_us = now;
+      gate_heartbeat(beat.engaged, (uint32_t)age);
+      n->info.heartbeats++;
+      n->last_heartbeat_us = now - age;
       break;
-    }
     case OPL_SET_SAFETY: {
       opl_set_safety_t v;
       if (opl_unpack_set_safety(m.payload, m.len, &v)) {
@@ -385,6 +434,7 @@ void node_poll(node_t *n) {
     const size_t len = opl_pack_welcome(p, sizeof(p), &w);
     n->welcome_pending = false;
     n->next_health_us = now;
+    n->welcome_t_us = now_us(n);
     send_msg(n, OPL_WELCOME, p, len);
   }
   if (now >= n->next_health_us || (status_changed(&s, &n->shown) && now - n->last_health_us >= HEALTH_MIN_GAP_US)) {

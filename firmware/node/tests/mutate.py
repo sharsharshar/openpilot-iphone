@@ -21,17 +21,34 @@ MUTANTS = [
   ("rate limit", "if (!bucket_take(hello ? &n->hello_bucket : &n->session_bucket, now)) {", "if (false) {"),
   ("session messages are limited", "bucket_take(hello ? &n->hello_bucket : &n->session_bucket, now)", "(!hello || bucket_take(&n->hello_bucket, now))"),
   ("PONG refused", "if (m.type == OPL_PONG) {", "if (false) {"),
-  ("late messages dropped", "if (late <= MAX_AGE_US) {", "if (true) {"),
-  ("late limit not doubled", "if (late <= MAX_AGE_US) {", "if (late <= 2 * MAX_AGE_US) {"),
-  ("late limit not halved", "if (late <= MAX_AGE_US) {", "if (late <= MAX_AGE_US / 2) {"),
-  ("baseline rises slowly", "(now - n->base_at_us) / 1000U", "(now - n->base_at_us) / 20U"),
-  ("baseline does rise", "(now - n->base_at_us) / 1000U", "(now - n->base_at_us) / 1000000U"),
-  ("baseline rise is capped", "if (base > cap) base = cap;", "(void)cap;"),
-  ("cap follows the quickest message", "    if (offset < n->floor_offset) n->floor_offset = offset;\n", ""),
-  ("window does not move on a late message", "  const uint64_t late = lateness(n, m.t_us, now);", "  n->rx = rx;\n  const uint64_t late = lateness(n, m.t_us, now);"),
+  ("old messages dropped", "  if (age >= MAX_AGE_US) {", "  if (false) {"),
+  ("age limit not doubled", "  if (age >= MAX_AGE_US) {", "  if (age >= 2 * MAX_AGE_US) {"),
+  ("age limit not halved", "  if (age >= MAX_AGE_US) {", "  if (age >= MAX_AGE_US / 2) {"),
+  ("echo not before the WELCOME", "h->echo_t_us < n->welcome_t_us || ", ""),
+  ("echo never goes back", "h->echo_t_us < n->echo_t_us || ", ""),
+  ("echo is of something sent", "h->echo_t_us > n->last_tx_t_us ||\n      ", ""),
+  ("echo age is bounded", " || h->echo_age_us > ECHO_AGE_MAX_US) return false;", ") return false;"),
+  ("echo age cannot exceed the time since", "  if (since_echo < h->echo_age_us) return false;\n", ""),
+  ("margin for a fast phone clock", " + (h->echo_age_us >> 10);", ";"),
+  ("echo age is taken off", "  *age = since_echo - h->echo_age_us;", "  *age = 0;"),
+  ("the heartbeat before limits the age", " && since_sent - apart < *age) {", " && since_sent - apart < *age && now == 0) {"),
+  ("only the smaller age counts", " && since_sent - apart < *age) {", ") {"),
+  ("its age is carried on", "since_sent = n->beat_age_us + (now", "since_sent = (now"),
+  ("carrying on ends", " && now - n->beat_echo_us <= CARRY_MAX_US) {", ") {"),
+  ("margin for a fast clock when carried on", " + (apart >> 10);", ";"),
+  ("other messages need a heartbeat", "if (!n->beat_seen || now - n->beat_rx_us > BEAT_RECENT_US) return false;", "if (!n->beat_seen) { *age = 0; return true; }"),
+  ("the heartbeat must be recent", " || now - n->beat_rx_us > BEAT_RECENT_US) return false;", ") return false;"),
+  ("phone time near the heartbeat", "  if (after > (int64_t)BEAT_RECENT_US || after < -(int64_t)BEAT_RECENT_US) return false;\n", ""),
+  ("the heartbeat's own age is added", "(n->beat_age_us + (now - n->beat_rx_us)) - after;", "(now - n->beat_rx_us) - after;"),
+  ("time since the message counts", "  const int64_t a = (int64_t)(n->beat_age_us + (now - n->beat_rx_us)) - after;", "  const int64_t a = (int64_t)(n->beat_age_us + (now - n->beat_rx_us)) - (after < 0 ? after : 0) - (int64_t)(now - n->beat_rx_us);"),
+  ("window does not move on an old message", "  opl_heartbeat_t beat = {0};\n", "  n->rx = rx;\n  opl_heartbeat_t beat = {0};\n"),
   ("window moves", "  n->rx = rx;\n  n->info.rx_accepted++;", "  n->info.rx_accepted++;"),
-  ("only late messages end the session", "else if (now - n->stale_since_us >= STALE_RESET_US) end_session(n);", ""),
-  ("a good message restarts that clock", "    n->stale_since_us = 0;\n  } else if", "  } else if"),
+  ("only old messages end the session", "  if (now - n->stale_since_us >= STALE_RESET_US) end_session(n);", ""),
+  ("a good message restarts that clock", "  if (m.type != OPL_PING) n->stale_since_us = 0;\n", ""),
+  ("that clock restarts after a pause", " || now - n->stale_last_us >= STALE_RESET_US) n->stale_since_us = now;", ") n->stale_since_us = now;"),
+  ("a new session forgets the heartbeat", "  n->beat_seen = false;\n", ""),
+  ("version reply is limited", " ||\n      !bucket_take(&n->hello_bucket, now_us(n))) return 0;", ") return 0;"),
+  ("version reply only to a HELLO", "buf[3] != OPL_HELLO ||", ""),
   ("HELLO goes SILENT", "  (void)gate_set_mode(MODE_SILENT, 0U);\n  if (takeover) {", "  if (takeover) {"),
   ("HELLO replay", "if (m->t_us <= n->seen[slot].t_us) {", "if (false) {"),
   ("new session number", "while (session == 0 || session == old) session++;", "while (session == 0) session++;"),
@@ -48,9 +65,9 @@ MUTANTS = [
   ("MODEL_CMD is no heartbeat", "        n->info.model_cmds++;", "        n->info.model_cmds++; gate_heartbeat(true, 0);"),
   ("PING is no heartbeat", "const opl_pong_t pong = {m.seq, m.t_us};", "const opl_pong_t pong = {m.seq, m.t_us}; gate_heartbeat(true, 0);"),
   ("CAN_TX is no heartbeat", "      on_can_tx(n, &m);", "      on_can_tx(n, &m); gate_heartbeat(true, 0);"),
-  ("engaged is passed on", "gate_heartbeat(engaged, ", "gate_heartbeat(true, "),
-  ("heartbeat age is passed on", "gate_heartbeat(engaged, (uint32_t)late);", "gate_heartbeat(engaged, 0);"),
-  ("link release counts from the send", "n->last_heartbeat_us = now - late;", "n->last_heartbeat_us = now;"),
+  ("engaged is passed on", "gate_heartbeat(beat.engaged, ", "gate_heartbeat(true, "),
+  ("heartbeat age is passed on", "gate_heartbeat(beat.engaged, (uint32_t)age);", "gate_heartbeat(beat.engaged, 0);"),
+  ("link release counts from the send", "n->last_heartbeat_us = now - age;", "n->last_heartbeat_us = now;"),
   ("link release needs the relay", "n->link_release_us != 0 && s.relay_intercept &&", "n->link_release_us != 0 &&"),
   ("changes are sent at once", "(status_changed(&s, &n->shown) && now", "(false && now"),
   ("a new release reason is a change", " || a->release_reason != b->release_reason;", ";"),
@@ -78,6 +95,15 @@ def run(index: int):
     p = subprocess.run([folder / "test"], capture_output=True, text=True, timeout=300)
   except subprocess.TimeoutExpired:
     return rule, "caught: timed out", True
+  if p.returncode == 0:  # then the long drives
+    objects[0:2] = [TESTS / "test_drive.c", folder / "node.c"]
+    objects[-1] = BUILD / "gate_drive.o"
+    fast = [a for a in cc if not a.startswith(("-g", "-O", "-f"))]
+    subprocess.check_call([*fast, "-O2", "-std=gnu11", *objects, "-o", folder / "drive"])
+    try:
+      p = subprocess.run([folder / "drive"], capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+      return rule, "caught: timed out", True
   if p.returncode == 0:
     return rule, "SURVIVED: every check passed", False
   failed = [line.split("tests/")[-1][:90] for line in p.stdout.splitlines() if line.startswith("FAIL")]
@@ -94,6 +120,8 @@ def main():
       flags.append("-fsingle-precision-constant")
     subprocess.check_call([cc, *flags, f"-I{ROOT / 'firmware/gate'}", f"-I{ROOT / 'firmware/gate/vendor'}", "-c",
                            ROOT / "firmware/gate/gate.c", "-o", BUILD / "gate.o"])
+    subprocess.check_call([cc, *[f for f in flags if not f.startswith(("-g", "-fsanitize"))], f"-I{ROOT / 'firmware/gate'}",
+                           f"-I{ROOT / 'firmware/gate/vendor'}", "-c", ROOT / "firmware/gate/gate.c", "-o", BUILD / "gate_drive.o"])
   # a test that fails on the unchanged node would "catch" everything
   MUTANTS.append(("(unchanged node)", "", ""))
   _, result, _ = run(len(MUTANTS) - 1)

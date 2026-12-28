@@ -2,6 +2,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define PROBE_VERSION 1u            // bridges of this version do not answer a newer HELLO
+#define PROBE_EVERY 5u              // every fifth HELLO is in that version
+#define MISMATCH_HOLD_US 2500000u   // after the last answer in another version
+
 struct opl_client {
   opl_client_config_t cfg;
   uint8_t key[OPL_KEY_LEN];
@@ -10,6 +14,9 @@ struct opl_client {
   uint32_t nonce, tx_seq;
   uint64_t next_hello_us, next_heartbeat_us, next_ping_us, last_rx_us, welcome_t_us;
   uint64_t alive_us;
+  uint64_t echo_t_us, echo_rx_us, mismatch_us;  // echo: newest bridge message of this session
+  uint32_t hellos;
+  uint8_t peer_version;
   bool alive_set, engaged, pong_due, hb_held;
   opl_pong_t pong;
   uint32_t first_ping_seq;
@@ -46,6 +53,8 @@ void opl_client_start(opl_client_t *c, uint64_t now_us, uint32_t random) {
   c->rtt_count = c->rtt_next = c->rtt_max = c->pings = c->pongs = 0;
   c->alive_set = false;
   c->engaged = false;
+  c->hellos = 0;
+  c->peer_version = 0;
   c->nonce = random;
   reconnect(c, now_us);
 }
@@ -57,6 +66,7 @@ void opl_client_stop(opl_client_t *c) {
 }
 
 opl_client_state_t opl_client_state(const opl_client_t *c) { return c->state; }
+uint8_t opl_client_peer_version(const opl_client_t *c) { return c->state == OPL_CLIENT_VERSION_MISMATCH ? c->peer_version : 0; }
 
 void opl_client_alive(opl_client_t *c, uint64_t at_us, bool engaged) {
   c->alive_us = at_us;
@@ -88,13 +98,19 @@ size_t opl_client_poll(opl_client_t *c, uint64_t now_us, uint8_t *out, size_t ca
   if (c->state == OPL_CLIENT_CONNECTED && now_us > c->last_rx_us && now_us - c->last_rx_us > c->cfg.link_timeout_us) {
     reconnect(c, now_us);
   }
-  if (c->state == OPL_CLIENT_CONNECTING) {
+  if (c->state == OPL_CLIENT_VERSION_MISMATCH && now_us > c->mismatch_us && now_us - c->mismatch_us > MISMATCH_HOLD_US) {
+    c->state = OPL_CLIENT_CONNECTING;
+  }
+  if (c->state != OPL_CLIENT_CONNECTED) {
     uint8_t p[OPL_HELLO_LEN];
     if (now_us < c->next_hello_us) return 0;
     opl_pack_hello(p, sizeof(p), c->nonce);
-    const size_t n = opl_encode(out, cap, OPL_HELLO, 0, 0, now_us, p, sizeof(p), c->key);
+    const size_t n = c->hellos % PROBE_EVERY == PROBE_EVERY - 1
+                       ? opl_encode_hello_as(out, cap, PROBE_VERSION, now_us, c->nonce, c->key)
+                       : opl_encode(out, cap, OPL_HELLO, 0, 0, now_us, p, sizeof(p), c->key);
     if (n) {
       c->next_hello_us = now_us + c->cfg.hello_retry_us;
+      c->hellos++;
       c->n.tx++;
     }
     return n;
@@ -109,8 +125,10 @@ size_t opl_client_poll(opl_client_t *c, uint64_t now_us, uint8_t *out, size_t ca
     const uint64_t age = now_us > c->alive_us ? now_us - c->alive_us : c->alive_us - now_us;  // alive may be stamped just after now
     const bool fresh = c->alive_set && age <= c->cfg.alive_max_age_us;
     if (fresh) {
+      const uint64_t since = now_us > c->echo_rx_us ? now_us - c->echo_rx_us : 0;
+      const opl_heartbeat_t hb = {c->engaged, c->echo_t_us, since > UINT32_MAX ? UINT32_MAX : (uint32_t)since};
       uint8_t p[OPL_HEARTBEAT_LEN];
-      opl_pack_heartbeat(p, sizeof(p), c->engaged);
+      opl_pack_heartbeat(p, sizeof(p), &hb);
       const size_t n = emit(c, now_us, OPL_HEARTBEAT, p, sizeof(p), out, cap);
       if (n) {
         // Keep the grid, but never send a burst to catch up.
@@ -152,6 +170,9 @@ static void accept_welcome(opl_client_t *c, uint64_t now_us, const opl_msg_t *m,
   c->tx_seq = 0;
   c->welcome_t_us = m->t_us;
   c->last_rx_us = now_us;
+  c->echo_t_us = m->t_us;
+  c->echo_rx_us = now_us;
+  c->hellos = 0;
   c->next_heartbeat_us = now_us;
   c->next_ping_us = now_us;
   c->first_ping_seq = 0;
@@ -167,12 +188,25 @@ void opl_client_on_datagram(opl_client_t *c, uint64_t now_us, const uint8_t *buf
   memset(ev, 0, sizeof(*ev));
   if (c->state == OPL_CLIENT_STOPPED) return;
   ev->error = opl_decode(buf, len, c->key, &m);
+  if (ev->error == OPL_ERR_VERSION && c->state != OPL_CLIENT_CONNECTED) {
+    uint8_t type;
+    uint32_t nonce;
+    const uint8_t version = opl_peek_version(buf, len, c->key, &type, &nonce);
+    if (version && type == OPL_WELCOME && nonce == c->nonce) {
+      c->state = OPL_CLIENT_VERSION_MISMATCH;
+      c->peer_version = version;
+      c->mismatch_us = now_us;
+      ev->kind = OPL_EV_VERSION;
+    }
+  }
   if (ev->error == OPL_OK && m.type == OPL_WELCOME) {
     accept_welcome(c, now_us, &m, ev);
   } else if (ev->error == OPL_OK) {
     ev->error = opl_rx_check(&c->rx, &m);
     if (ev->error == OPL_OK) {
       c->last_rx_us = now_us;
+      c->echo_t_us = m.t_us;   // the window only moves forwards, so this is the newest
+      c->echo_rx_us = now_us;
       c->n.rx_accepted++;
       switch (m.type) {
         case OPL_PING:

@@ -101,7 +101,8 @@ int main(int argc, char **argv) {
     while ((n = opl_client_poll(c, now, buf, sizeof(buf))) > 0) (void)send(fd, buf, n, 0);  // a lost send is a lost datagram
     if ((int)opl_client_state(c) != last_state) {
       last_state = (int)opl_client_state(c);
-      printf("%7.3f %s\n", (now - start) / 1e6, last_state == OPL_CLIENT_CONNECTED ? "connected" : "connecting");
+      printf("%7.3f %s\n", (now - start) / 1e6, last_state == OPL_CLIENT_CONNECTED ? "connected"
+             : last_state == OPL_CLIENT_VERSION_MISMATCH ? "bridge firmware and app do not match" : "connecting");
     }
     if (now >= next_print) {
       next_print += 1000000;

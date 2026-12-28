@@ -1,7 +1,8 @@
 # Bridge core
 
 `node.c` is the part of the bridge that is the same on the ESP32 and in the simulator: link session, protocol, and the calls
-into the safety gate. Platform duties are listed at the top of `node.h`. Tests: `tests/run_tests.sh`, and
+into the safety gate. Platform duties are listed at the top of `node.h`. Tests: `tests/run_tests.sh` (unit tests, then `test_drive.c`: hours of
+simulated driving with the phone's own link code, a phone clock that drifts and a network with delay and stalls), and
 `tests/mutate.py`, which breaks one rule of `node.c` at a time and wants a test to fail. Both run on the host only.
 
 ## What it does with a datagram
@@ -25,7 +26,7 @@ being driven. It is never a way to drive it, because everything after HELLO need
 | A retry that was overtaken by a newer one of the same attempt | Nothing |
 | One the bridge never saw (lost or held back, then played), or older than the last 64 connection attempts, or any recording after a restart | Obeyed |
 
-The last row cannot be told apart from a real new phone in protocol version 1. It is handled so that it is not silent:
+The last row cannot be told apart from a real new phone in this protocol. It is handled so that it is not silent:
 
 - The bridge goes to SILENT first. The relay releases and the car is stock.
 - The old phone gets one more HEALTH in its own session, showing mode 0. This goes out before the peer changes.
@@ -37,15 +38,17 @@ The last row cannot be told apart from a real new phone in protocol version 1. I
 of the new one arrives, which a replayer cannot make. It changes the protocol's sentence "A new HELLO always ends the old
 session", so it is not done. A real second phone would still take over, one round trip later.
 
-**Late messages.** A sequence check alone accepts a queue of old heartbeats and CAN frames that the network held back and
-then delivered. The bridge compares each message's clock with its own. A heartbeat, SET_SAFETY, CAN_TX or MODEL_CMD that
-is more than 300 ms later than the quickest recent one is dropped and counted in `link_rx_replay`. After 1 s of only late
-messages the session ends. The baseline may rise 1 ms per second to allow for clock drift, and by 100 ms in all above the
-quickest message of the session.
+**Message age.** A sequence check alone accepts a queue of old heartbeats and CAN frames that the network held back and
+then delivered. The node does not compare the two clocks: a heartbeat names one of the bridge's own messages and says how
+long ago the phone got it, and every other message is dated by the newest accepted heartbeat (`../../link/PROTOCOL.md`,
+"Message age", with what this means for delay, loss and drift). An echo that cannot be true is dropped and counted in
+`link_rx_bad`. A message 300 ms old or older, or without a heartbeat to date it, is dropped and counted in
+`link_rx_replay`. After 1 s of only messages that were found to be old the session ends; the gate's host-quiet rule has
+released the relay by then anyway.
 
-**Heartbeat age.** How late a heartbeat came is passed to the gate, whose 300 ms then run from about when it was sent. The
-node cannot see the delay every message had, so controls end at the latest 300 ms + 100 ms + the smallest one-way delay of
-the session after the last heartbeat was sent (`../gate/PANDA_PARITY.md`, with what the 100 ms cap costs).
+**Heartbeat age.** The age is passed to the gate, whose 300 ms then run from no later than when the heartbeat was sent.
+
+**Other versions.** `node_version_reply` answers an authentic HELLO of another protocol version without making a session.
 
 **Car modes.** SET_SAFETY is not a heartbeat. The gate refuses a car mode without a heartbeat younger than 300 ms, so the
 phone sends heartbeats, waits for HEALTH with `link_stale` 0, then sends SET_SAFETY. It then has to keep sending CAN_TX:

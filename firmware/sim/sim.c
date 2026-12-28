@@ -148,6 +148,10 @@ static void net_deliver(void) {
           }
           sim.peer = best->addr;
           sim.have_peer = true;
+        } else {
+          uint8_t reply[64];
+          const size_t len = node_version_reply(node, best->data, best->len, reply, sizeof(reply));
+          if (len) net_queue(DIR_OUT, reply, len, &best->addr);
         }
         check_state();
       }

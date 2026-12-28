@@ -190,15 +190,19 @@ bool opl_unpack_pong(const uint8_t *p, size_t len, opl_pong_t *out) {
   return true;
 }
 
-size_t opl_pack_heartbeat(uint8_t *out, size_t cap, bool engaged) {
+size_t opl_pack_heartbeat(uint8_t *out, size_t cap, const opl_heartbeat_t *v) {
   if (cap < OPL_HEARTBEAT_LEN) return 0;
-  put32(out, engaged ? 1u : 0u);
+  put32(out, v->engaged ? 1u : 0u);
+  put32(out + 4, v->echo_age_us);
+  put64(out + 8, v->echo_t_us);
   return OPL_HEARTBEAT_LEN;
 }
 
-bool opl_unpack_heartbeat(const uint8_t *p, size_t len, bool *engaged) {
+bool opl_unpack_heartbeat(const uint8_t *p, size_t len, opl_heartbeat_t *out) {
   if (len != OPL_HEARTBEAT_LEN || get32(p) > 1) return false;
-  *engaged = p[0] == 1;
+  out->engaged = p[0] == 1;
+  out->echo_age_us = get32(p + 4);
+  out->echo_t_us = get64(p + 8);
   return true;
 }
 
@@ -381,11 +385,11 @@ static bool header_ok(uint8_t type, uint32_t session, uint32_t seq) {
 static bool payload_ok(uint8_t type, uint32_t session, const uint8_t *p, size_t len) {
   union {
     uint32_t u32;
-    bool flag;
     opl_welcome_t welcome;
     opl_pong_t pong;
     opl_set_safety_t safety;
     opl_health_t health;
+    opl_heartbeat_t beat;
     opl_model_cmd_t cmd;
     opl_car_state_t car;
     opl_can_iter_t it;
@@ -395,7 +399,7 @@ static bool payload_ok(uint8_t type, uint32_t session, const uint8_t *p, size_t 
     case OPL_WELCOME: return opl_unpack_welcome(p, len, &v.welcome) && v.welcome.session == session;
     case OPL_PING: return len == OPL_PING_LEN;
     case OPL_PONG: return opl_unpack_pong(p, len, &v.pong);
-    case OPL_HEARTBEAT: return opl_unpack_heartbeat(p, len, &v.flag);
+    case OPL_HEARTBEAT: return opl_unpack_heartbeat(p, len, &v.beat);
     case OPL_SET_SAFETY: return opl_unpack_set_safety(p, len, &v.safety);
     case OPL_CAN_TX:
     case OPL_CAN_RX: return opl_can_begin(p, len, &v.it);
@@ -406,14 +410,13 @@ static bool payload_ok(uint8_t type, uint32_t session, const uint8_t *p, size_t 
   }
 }
 
-size_t opl_encode(uint8_t *out, size_t cap, uint8_t type, uint32_t session, uint32_t seq, uint64_t t_us,
-                  const uint8_t *payload, size_t len, const uint8_t key[OPL_KEY_LEN]) {
-  if (len > OPL_MAX_PAYLOAD || cap < OPL_HEADER_LEN + len + OPL_TAG_LEN) return 0;
-  if (!header_ok(type, session, seq) || !payload_ok(type, session, payload, len)) return 0;
+// Header and tag around a payload that may already sit at out + OPL_HEADER_LEN. cap has been checked.
+static size_t seal(uint8_t *out, uint8_t version, uint8_t type, uint32_t session, uint32_t seq, uint64_t t_us,
+                   const uint8_t *payload, size_t len, const uint8_t key[OPL_KEY_LEN]) {
   if (len > 0) memmove(out + OPL_HEADER_LEN, payload, len);
   out[0] = 'O';
   out[1] = 'L';
-  out[2] = OPL_VERSION;
+  out[2] = version;
   out[3] = type;
   put32(out + 4, session);
   put32(out + 8, seq);
@@ -424,6 +427,42 @@ size_t opl_encode(uint8_t *out, size_t cap, uint8_t type, uint32_t session, uint
   opl_hmac_sha256(key, OPL_KEY_LEN, out, OPL_HEADER_LEN + len, mac);
   memcpy(out + OPL_HEADER_LEN + len, mac, OPL_TAG_LEN);
   return OPL_HEADER_LEN + len + OPL_TAG_LEN;
+}
+
+size_t opl_encode(uint8_t *out, size_t cap, uint8_t type, uint32_t session, uint32_t seq, uint64_t t_us,
+                  const uint8_t *payload, size_t len, const uint8_t key[OPL_KEY_LEN]) {
+  if (len > OPL_MAX_PAYLOAD || cap < OPL_HEADER_LEN + len + OPL_TAG_LEN) return 0;
+  if (!header_ok(type, session, seq) || !payload_ok(type, session, payload, len)) return 0;
+  return seal(out, OPL_VERSION, type, session, seq, t_us, payload, len, key);
+}
+
+static size_t nonce_only(uint8_t *out, size_t cap, uint8_t version, uint8_t type, uint64_t t_us, uint32_t nonce,
+                         const uint8_t key[OPL_KEY_LEN]) {
+  uint8_t p[4];
+  if (cap < OPL_HEADER_LEN + sizeof(p) + OPL_TAG_LEN) return 0;
+  put32(p, nonce);
+  return seal(out, version, type, 0, 0, t_us, p, sizeof(p), key);
+}
+
+size_t opl_encode_hello_as(uint8_t *out, size_t cap, uint8_t version, uint64_t t_us, uint32_t nonce, const uint8_t key[OPL_KEY_LEN]) {
+  return nonce_only(out, cap, version, OPL_HELLO, t_us, nonce, key);
+}
+
+size_t opl_encode_version_reply(uint8_t *out, size_t cap, uint64_t t_us, uint32_t nonce, const uint8_t key[OPL_KEY_LEN]) {
+  return nonce_only(out, cap, OPL_VERSION, OPL_WELCOME, t_us, nonce, key);
+}
+
+uint8_t opl_peek_version(const uint8_t *buf, size_t len, const uint8_t key[OPL_KEY_LEN], uint8_t *type, uint32_t *nonce) {
+  if (len < OPL_HEADER_LEN + 4 + OPL_TAG_LEN || len > OPL_MAX_DATAGRAM || buf[0] != 'O' || buf[1] != 'L' || buf[2] == OPL_VERSION ||
+      (buf[3] != OPL_HELLO && buf[3] != OPL_WELCOME)) return 0;
+  const size_t n = get16(buf + 20);
+  if (n != len - OPL_HEADER_LEN - OPL_TAG_LEN) return 0;
+  uint8_t mac[32];
+  opl_hmac_sha256(key, OPL_KEY_LEN, buf, OPL_HEADER_LEN + n, mac);
+  if (!opl_ct_equal(mac, buf + OPL_HEADER_LEN + n, OPL_TAG_LEN)) return 0;
+  *type = buf[3];
+  *nonce = get32(buf + OPL_HEADER_LEN);
+  return buf[2];
 }
 
 opl_err_t opl_decode(const uint8_t *buf, size_t len, const uint8_t key[OPL_KEY_LEN], opl_msg_t *out) {

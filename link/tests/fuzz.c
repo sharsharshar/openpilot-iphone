@@ -21,7 +21,7 @@ static void one(const uint8_t *d, size_t n) {
   if (n < OPL_HEADER_LEN + OPL_TAG_LEN || n > OPL_MAX_DATAGRAM) return;
   uint8_t *x = malloc(n);
   memcpy(x, d, n);
-  x[0] = 'O'; x[1] = 'L'; x[2] = 1; x[22] = x[23] = 0;
+  x[0] = 'O'; x[1] = 'L'; x[2] = OPL_VERSION; x[22] = x[23] = 0;
   const size_t len = n - OPL_HEADER_LEN - OPL_TAG_LEN;
   x[20] = (uint8_t)len;
   x[21] = (uint8_t)(len >> 8);
@@ -37,6 +37,15 @@ static void one(const uint8_t *d, size_t n) {
       if (it.left) abort();
     }
   }
+  uint8_t type;
+  uint32_t nonce;
+  if (opl_peek_version(x, n, KEY, &type, &nonce) != 0) abort();  // our own version
+  x[2] = d[2] == OPL_VERSION ? 1 : d[2];
+  resign(x, n, KEY);
+  (void)opl_peek_version(x, n, KEY, &type, &nonce);
+  opl_client_on_datagram(C, 2, x, n, &ev);
+  x[2] = OPL_VERSION;
+  resign(x, n, KEY);
   opl_client_on_datagram(C, 2, x, n, &ev);
   if (ev.kind == OPL_EV_CAN_RX) {
     opl_can_frame_t f;

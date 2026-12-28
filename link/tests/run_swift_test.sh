@@ -16,6 +16,7 @@ $SWIFTC -swift-version 5 -warnings-as-errors -import-objc-header "$out/bridging.
   "$link/../ios/OpenpilotPhone/CarLink.swift" "$out/main.swift" "$out/opl_proto.o" "$out/opl_client.o" -o "$out/carlink_test"
 head -c 32 /dev/urandom >"$out/key"
 "$out/bridge" -k "$out/key" -p "$PORT" -t 4.5 >"$out/bridge.log" &
+"$out/bridge" -k "$out/key" -p $((PORT + 1)) -t 12 -o >"$out/old.log" &
 sleep 0.2
 "$out/carlink_test" "$out/key" "$PORT" || { cat "$out/bridge.log"; exit 1; }
 cat "$out/bridge.log"
