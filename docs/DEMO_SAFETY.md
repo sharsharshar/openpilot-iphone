@@ -7,7 +7,7 @@ Marks: a statement with a link or file is sourced. **[plan]** is my proposal, in
 ## 0. Facts that shape the plan
 
 - NHTSA has an open investigation into comma's own devices: [PE26007](https://api.nhtsa.gov/investigations?offset=0&max=50&sort=openDate&order=desc), opened 2026-09-21. Five crashes into stopped or slow vehicles in the same lane, two of them with three deaths in total. It says it will also evaluate forks. It is an open investigation with no finding.
-- This project has no driver monitoring, no calibration and uses one camera (`README.md`, "What this deliberately does not do").
+- This project has no driver monitoring and uses one camera (`README.md`, "What this does not do yet"). The app estimates camera calibration, which has never run on a phone.
 - `MODEL_CMD` never sends CAN by itself (`link/PROTOCOL.md`). `control/` holds car-specific code for one platform, VW MQB (Jetta MK7 numbers), that turns the model's desired curvature into steering frames. It has never been connected to a car, nor to `firmware/gate` or `link/`, and nothing in the app produces several inputs it requires before it will engage, calibration among them (`control/README.md`).
 - The gate is written to build with car transmission locked (`GATE_CAR_TX_ENABLED 0` in `firmware/gate/gate.h`). Keep it that way through stage 2.
 - The phone app uses private Apple interfaces and can stop without warning **[inference]**. So can iOS, on heat or memory.
@@ -123,7 +123,7 @@ Do not skip a stage. Any change to the car port, safety code, gate, firmware or 
 - **Connected:** the phone in its mount. Optionally the stage 1 listener, secured, listen only. No relay, no transmit wiring. The driver drives normally.
 - **Can go wrong:** distraction, mount falling into the footwell or an airbag path, phone overheating, view obstructed.
 - **Abort:** driver looks at the screen, phone or mount moves, temperature warning, any loose cable near pedals.
-- **Evidence:** several drives, in day, night and rain if the demo will see them, each with: frame rate and dropped frames, inference time and its worst case, thermal state over time, calibration state (none exists today), and the model's curvature compared with what the driver did. List every moment the model was clearly wrong, especially stopped or slow vehicles ahead. **[inference]** Stage 3 should not start while calibration is missing: the repo's own tests show yaw and pitch errors move the outputs.
+- **Evidence:** several drives, in day, night and rain if the demo will see them, each with: frame rate and dropped frames, inference time and its worst case, thermal state over time, calibration state, and the model's curvature compared with what the driver did. List every moment the model was clearly wrong, especially stopped or slow vehicles ahead. **[inference]** Stage 3 should not start while calibration is missing: the repo's own tests show yaw and pitch errors move the outputs.
 
 ### Stage 3. Steering commands, car stationary
 
