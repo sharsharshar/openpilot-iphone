@@ -105,18 +105,18 @@ Sign: positive pitch means the camera points down.
 
 ### The app as it is now
 
-`warp` in `ios/OpenpilotPhone/Pipeline.swift` sets `rpy = [0, 0, 0]`. There is no calibration estimator in `ios/` or `core/` at the time of writing (`experiments/calibration` has a replay only, and `control/` expects a `calibration_ok` input that nothing produces). So today the mount itself must aim the camera: level and straight ahead relative to the car.
+The app estimates pitch and yaw while driving (`core/opcalib.c`) and uses them in the warp, so the "with calibration" column below applies. Roll is not estimated: the mount must keep it small. The app shows roll and pitch from gravity as an aiming help; yaw has to be aimed by eye. None of this has run on a phone.
 
 ### Model frame inside the camera frame
 
-Calculated with the app's assumed 63 deg horizontal field of view at 1280x720 (not measured on an iPhone 17): camera half angles are 31.5 deg across and 19.0 deg up and down.
+Calculated with an assumed 63 deg horizontal field of view (not measured on an iPhone 17). The 16:9 fallback has half angles of 31.5 deg across and 19.0 deg up and down; the 4:3 picture the app asks for has about 24.7 deg up and down.
 
 | Model input | Across | Up | Down |
 |---|---|---|---|
 | narrow | 15.7 | 3.0 | 12.9 |
 | wide | 29.4 | 18.5 | 12.9 |
 
-The wide input runs off the top of the camera picture if the camera points down more than about 0.6 deg. It runs off the side beyond about 2 deg of yaw. Pointing slightly up costs less (6 deg of spare at the bottom). The wide input changed outputs little in `experiments/phone_errors/RESULTS.md`, on one clip.
+In 16:9 the wide input runs off the top of the camera picture if the camera points down more than about 0.6 deg; in 4:3 there are about 6 deg to spare. It runs off the side beyond about 2 deg of yaw. Pointing slightly up costs less (6 deg of spare at the bottom). The wide input changed outputs little in `experiments/phone_errors/RESULTS.md`, on one clip.
 
 ### Sensitivity measured in this repo
 
@@ -176,14 +176,14 @@ Repository https://github.com/commaai/hardware at commit b8d1a1f. Measured from 
 
 ## 3. Which way round the phone goes
 
-- `CameraSource` in `FrameSource.swift` never sets `videoRotationAngle`, `videoOrientation` or a rotation coordinator. It takes the back wide camera, preset 1280x720, and passes the pixel buffer on unchanged.
-- `warp` in `Pipeline.swift` takes width and height from the buffer and uses `cx = w/2`, `cy = h/2`. There is no rotation or flip. It assumes a landscape, upright picture.
-- `ios/project.yml` locks the UI to portrait. That does not rotate camera buffers. In a landscape mount the on screen text will be sideways.
+- `CameraSource` in `FrameSource.swift` sets no rotation and passes the picture on as the camera gives it. It asks for a 4:3 format scaled to 1920x1440 and falls back to 1280x720.
+- `warp` in `Pipeline.swift` uses the camera's own intrinsics per frame. There is no rotation or flip. It assumes a landscape, upright picture.
+- The app supports portrait and the mount's landscape orientation. That does not rotate camera buffers.
 - With no rotation set, the back camera delivers the sensor's native landscape picture. Apple defines `landscapeRight` as "top on the left" (https://developer.apple.com/documentation/avfoundation/avcapturevideoorientation.md). That the back camera's data output defaults to this is general knowledge and was **not verified** on a device.
 
 So: **the USB-C port points to the driver's right** (driver looking at the screen). The camera end is on the driver's left, and the lenses are in the upper half.
 
-If mounted the other way, the buffer arrives rotated 180 deg. Nothing detects or corrects it. The model would get an upside down road.
+If mounted the other way, the buffer arrives rotated 180 deg. Nothing corrects it: the model would get an upside down road. The app's "Mount" line says so.
 
 Check before the first drive: save one camera frame and look at it.
 
@@ -243,7 +243,7 @@ Dashboards in Arizona sun averaged 157 F (69 C) after one hour (search summary, 
 - Ambient use range 0 to 35 C. https://support.apple.com/en-us/118431 and [S].
 - When hot: charging slows or stops, the display dims or goes black, apps run slower, camera features may be disabled. Same page.
 - Capture can shut down under system pressure, including heat: https://developer.apple.com/documentation/avfoundation/avcapturedevice/systempressurestate-swift.class
-- The app's live view reads neither `thermalState` nor `systemPressureState`, and does not set `isIdleTimerDisabled` (a locking screen would stop the camera). Only the Neural Engine measurement run keeps the screen on and records `thermalState`. All of this is outside the mount but matters for the demo.
+- The app keeps the screen on in the live view and shows the phone's thermal state. iOS can still dim the screen or stop the camera when hot.
 - [G] 4.10: an accessory must cover at least the phone's temperature range.
 
 Cooling that keeps the camera clear (proposal):

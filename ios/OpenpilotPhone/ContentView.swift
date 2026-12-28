@@ -4,12 +4,30 @@ struct ContentView: View {
     @StateObject private var pipeline = Pipeline()
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+        GeometryReader { geo in
+            let wide = geo.size.width > geo.size.height
+            // AnyLayout keeps the views (and the car link) alive across a rotation.
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
                 PlotView(result: pipeline.display)
-                    .frame(height: 380)
+                    .frame(width: wide ? geo.size.width * 0.42 : nil, height: wide ? nil : 300)
                     .background(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .padding(8)
+                controls
+            }
+        }
+        .onAppear {
+            pipeline.launch()
+        }
+    }
+
+    private var controls: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if pipeline.cameraLive {
+                    DriveSection(pipeline: pipeline)
+                }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(String(format: "%.1f ms per run", pipeline.msPerRun))
@@ -32,6 +50,7 @@ struct ContentView: View {
                     }
                     .pickerStyle(.menu)
                 }
+                .disabled(pipeline.recording)
                 .onChange(of: pipeline.computeChoice) { _, newValue in
                     pipeline.reload(choice: newValue)
                 }
@@ -53,7 +72,7 @@ struct ContentView: View {
                         .pickerStyle(.menu)
                     }
                 }
-                .disabled(pipeline.ladderRunning)
+                .disabled(pipeline.ladderRunning || pipeline.recording)
                 .onChange(of: pipeline.backendChoice) { _, _ in pipeline.reloadBackend() }
                 .onChange(of: pipeline.aneProgram) { _, _ in
                     if pipeline.backendChoice == .ane { pipeline.reloadBackend() }
@@ -63,7 +82,7 @@ struct ContentView: View {
                     pipeline.runLadder()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(pipeline.ladderRunning || pipeline.selfTestRunning || pipeline.aneProbeRunning)
+                .disabled(pipeline.ladderRunning || pipeline.selfTestRunning || pipeline.aneProbeRunning || pipeline.recording)
 
                 if !pipeline.ladderText.isEmpty {
                     if !pipeline.ladderRunning {
@@ -80,7 +99,7 @@ struct ContentView: View {
                     pipeline.runSelfTest()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(pipeline.selfTestRunning || pipeline.ladderRunning)
+                .disabled(pipeline.selfTestRunning || pipeline.ladderRunning || pipeline.recording)
 
                 if !pipeline.selfTestText.isEmpty {
                     Text(pipeline.selfTestText)
@@ -92,7 +111,7 @@ struct ContentView: View {
                     pipeline.runANEProbe()
                 }
                 .buttonStyle(.bordered)
-                .disabled(pipeline.aneProbeRunning || pipeline.ladderRunning)
+                .disabled(pipeline.aneProbeRunning || pipeline.ladderRunning || pipeline.recording)
 
                 if !pipeline.aneProbeText.isEmpty {
                     Text(pipeline.aneProbeText)
@@ -105,9 +124,85 @@ struct ContentView: View {
             }
             .padding(16)
         }
-        .onAppear {
-            pipeline.launch()
+    }
+}
+
+/// What matters in the mount, large: record, calibration, speed, mount, phone health.
+struct DriveSection: View {
+    @ObservedObject var pipeline: Pipeline
+
+    var body: some View {
+        let s = pipeline.live
+        VStack(alignment: .leading, spacing: 8) {
+            Button(pipeline.recording ? "Stop recording" : "Record drive") {
+                if pipeline.recording { pipeline.stopRecordingByHand() } else { pipeline.startRecording() }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(pipeline.recording ? Color.red : Color.blue)
+            .controlSize(.large)
+
+            if pipeline.recording {
+                Text("RECORDING \(DriveSection.clock(s.recordSeconds))").font(.title2.bold()).foregroundStyle(.red)
+            } else if !pipeline.recordNote.isEmpty {
+                Text(pipeline.recordNote)
+            }
+            if (s.frameAge ?? 0) > 2 {
+                Text("No camera frames").font(.title3.bold()).foregroundStyle(.red)
+            }
+
+            Text(pipeline.calibration.text).font(.title3.bold())
+                .foregroundStyle(pipeline.calibration.status == 1 ? Color.green : Color.orange)
+            if pipeline.calibration.status != 1, let why = DriveSection.paused(s.speed) {
+                Text(why)
+            }
+            Text(DriveSection.speedText(s.speed)).font(.title3)
+            if let m = s.mount { Text(DriveSection.mountText(m)).font(.title3) }
+            Text("phone: \(s.thermal), \(DriveSection.disk(s.freeBytes))")
+            Text("frames skipped by the model \(pipeline.dropped), lost by the recorder \(s.lostByRecorder)")
+            if s.videoFailing { Text("VIDEO IS NOT BEING WRITTEN (the rest is)").foregroundStyle(.red) }
+            if !pipeline.sensorNote.isEmpty { Text(pipeline.sensorNote).foregroundStyle(.red) }
+
+            Toggle("Record by itself above \(pipeline.autoRecordKmh) km/h", isOn: $pipeline.autoRecord)
+            if pipeline.autoRecord {
+                Stepper("Start speed", value: $pipeline.autoRecordKmh, in: 10...80, step: 5)
+            }
+            Button("Reset calibration (after moving the phone)") { pipeline.resetCalibration() }
+                .buttonStyle(.bordered)
+            Divider()
         }
+    }
+
+    static func clock(_ seconds: Double) -> String {
+        let s = Int(max(0, seconds))
+        return String(format: "%ld:%02ld:%02ld", s / 3600, s / 60 % 60, s % 60)
+    }
+
+    static func paused(_ speed: SpeedSample?) -> String? {
+        guard let v = LiveState.usable(speed) else { return "Paused: no GPS speed" }
+        return v > 15 * 0.44704 ? nil : "Paused: drive straight, faster than 25 km/h"
+    }
+
+    static func speedText(_ speed: SpeedSample?) -> String {
+        if let v = LiveState.usable(speed) { return String(format: "GPS speed %.0f km/h", v * 3.6) }
+        return String(format: "No GPS speed. Model numbers assume %.0f km/h", Double(Pipeline.fallbackVEgo) * 3.6)
+    }
+
+    static func mountText(_ m: MountHint) -> String {
+        switch m.way {
+        case .flat: return "Mount: phone is lying flat"
+        case .portrait: return "Mount: turn to landscape, USB port to the driver's right"
+        case .upsideDown: return "Mount: upside down, USB port must be on the driver's right"
+        case .right:
+            let level = m.tiltDownDegrees >= -2 && m.tiltDownDegrees <= 1 && abs(m.rollDegrees) <= 1
+            return String(format: "Mount: points %.1f° down, roll %.1f°", m.tiltDownDegrees, m.rollDegrees)
+                + (level ? " (good)" : " (aim for -2 to 1 down, roll within 1)")
+        }
+    }
+
+    static func disk(_ free: Int) -> String {
+        if free <= 0 { return "free space unknown" }
+        let seconds = Double(max(0, free - DriveRecorder.keepFreeBytes)) / Pipeline.recordingBytesPerSecond
+        return String(format: "%.0f GB free: about %.1f h of driving fits", Double(free) / 1e9, seconds / 3600)
     }
 }
 

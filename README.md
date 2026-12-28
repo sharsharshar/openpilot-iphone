@@ -34,6 +34,14 @@ times (`action_t`) are only a model input now. The upstream sources the tests co
 
 - `coreml/` Core ML package of the model, `reference/` reference outputs, `fixtures/` 40 recorded steps.
 - `core/` C preprocessing and output parsing. `ios/` the SwiftUI app and `project.yml` (XcodeGen).
+- `core/opcalib.c` openpilot's camera calibration in C. The app uses it, and can record a drive
+  ([docs/DRIVE_RECORDING.md](docs/DRIVE_RECORDING.md)); `experiments/drive_check/` reads a recording and compares what the model
+  wanted with what the driver did.
+- `experiments/ane_direct/` runs the model on the Neural Engine through Apple's private classes, without Core ML. In the app:
+  "Run ANE ladder" and the "ANE direct" backend.
+- `control/` turns the model's curvature into VW MQB steering messages, `link/` is the protocol between phone and ESP32,
+  `firmware/` the ESP32 side with openpilot's own safety limits and a simulator. No car or hardware has been involved.
+- `docs/` car interface facts, demo safety and the phone session; `hardware/` requirements for the windscreen mount.
 - `.github/workflows/ios.yml` builds the app in an iPhone simulator and runs a self-test
   (`-selftest` launch argument: replays the fixtures and compares against the expected outputs).
 
@@ -182,18 +190,15 @@ The simulator has no Neural Engine and no camera. It runs the model on the Mac C
 and plays the fixture frames instead of camera input, so the speed it reports says nothing about a
 real phone. Use it only for correctness.
 
-## Building for a real iPhone (on a Mac)
+## On a real iPhone
 
-1. `brew install xcodegen`
-2. `cd ios && xcodegen generate`
-3. `open OpenpilotPhone.xcodeproj`
-4. Select the target, then Signing & Capabilities: set your Team (change the bundle id if needed).
-5. Pick your phone and Run. Allow camera access. Choose compute units in the app and watch ms per run.
+[docs/DEVICE_DAY.md](docs/DEVICE_DAY.md) has the steps, from an empty Mac to a finished measurement, and then the first recorded
+drive. A free Apple ID is enough.
 
-## What this deliberately does not do
+## What this does not do yet
 
-- No calibration: mounting angles are zero, intrinsics come from the camera format's field of view.
+- Nothing here has run on a real iPhone, a real ESP32 or in a car.
 - One camera: the same frame feeds both the narrow and wide model inputs.
-- Fixed speed (15 m/s) and constant desire, traffic convention and action times.
-- No connection to a car, no control output.
+- Constant desire, traffic convention and action times. Speed comes from GPS (15 m/s is shown when there is none).
+- The app sends nothing to a car. `control/`, `link/` and `firmware/` are not joined up.
 - No driver monitoring.

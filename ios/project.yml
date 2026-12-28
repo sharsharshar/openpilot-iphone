@@ -25,6 +25,12 @@ targets:
       - path: ../core/opcore.h
         group: core
         buildPhase: none
+      - path: ../core/opcalib.c
+        group: core
+        compilerFlags: ["-std=c99"]
+      - path: ../core/opcalib.h
+        group: core
+        buildPhase: none
       # ANE probe experiment (private AppleNeuralEngine.framework classes, research only; never for the App Store).
       - path: ../experiments/ane_probe/ane_probe.m
         group: ane_probe
@@ -92,11 +98,16 @@ targets:
       properties:
         CFBundleDisplayName: Openpilot Phone
         LSRequiresIPhoneOS: true
-        NSCameraUsageDescription: "The camera feeds the driving model with road images. Nothing is recorded or uploaded."
+        NSCameraUsageDescription: "The camera feeds the driving model with road images. While you record a drive they are saved on this phone. Nothing is uploaded."
         NSLocalNetworkUsageDescription: "Talks to your own car bridge (the ESP32) on the local network."
+        NSLocationWhenInUseUsageDescription: "GPS speed is needed to calibrate the camera and is saved with a recorded drive."
+        NSMotionUsageDescription: "Motion sensors show how the phone is mounted and are saved with a recorded drive."
         UILaunchScreen: {}
+        # Landscape right is the mount: screen to the driver, USB port to the driver's right. The camera buffers do
+        # not rotate with the interface.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeRight
         # The app's Documents folder shows in the Files app and in Finder: reports out, the car link key in.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

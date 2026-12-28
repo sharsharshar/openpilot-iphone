@@ -120,6 +120,42 @@ plugged in. A free account also allows only a few such apps on the phone at once
   button in the app meanwhile.
 - The phone gets hot: the report records the thermal state of every step. Let it cool and use `FRESH=1`.
 
+## The first drive
+
+The phone only watches: it calibrates, runs the model and records. It controls nothing. None of this has run on a
+phone yet, so treat the first drive as a test of the recording itself.
+
+Before, parked:
+
+1. Run the app once and allow Camera and Location (keep Precise Location on) and, if asked, Motion. Turn off Portrait
+   Orientation Lock in Control Center.
+2. Mount the phone as in [MOUNT_REQUIREMENTS.md](../hardware/MOUNT_REQUIREMENTS.md): screen to the driver, USB port to
+   the driver's right. Clean the windscreen in front of the lens. Plug in the charger. Check the law where you drive.
+3. On level ground, check the "Mount:" line: right way round, little roll, about level. It cannot see left or right aim:
+   line that up by eye. After moving the phone, tap "Reset calibration".
+4. Record half a minute, stop, and open the video in the Files app: road the right way up and sharp far away.
+5. Check the free space line (about 8 GB an hour, plus about 10 GB if all the automatic RAW photo bursts run).
+6. Before pulling away, tap "Record drive", or switch on "Record by itself" with its start speed.
+
+During: drive as you always do. The driver never touches or reads the phone; a passenger may, or use the auto-start.
+Calibration needs straight driving faster than 25 km/h with a GPS fix: at least half a minute of it, likely a few
+minutes on a real road. The app keeps the screen on; leave it in front, because going to the background ends the
+recording.
+
+After, parked: tap "Stop recording" (it also ends by itself after ten minutes of standing still). Copy the folder from Files, On My
+iPhone, Openpilot Phone, `drives`, or through Finder, into `drives/` on the computer and run
+[drive_check](../experiments/drive_check/README.md):
+
+    python experiments/drive_check/drive_check.py drives/<folder>
+
+Calibration is kept for the next drive. Reset it whenever the phone has been remounted.
+
+Privacy: a recording shows roads, people, number plates and where you were. Nothing uploads it, but a phone backup may
+include it. Keep it out of git and delete it when done.
+
+Heat: a phone behind a windscreen in sun gets hot. Apple gives 0 to 35 C for use. Watch the "phone:" line; at HOT, stop
+and cool it (air conditioning, never the heater vent). iOS may dim the screen or stop the camera on its own.
+
 ## The car
 
 Not part of this day. Read [DEMO_SAFETY.md](DEMO_SAFETY.md) before the phone goes anywhere near a car. The app's

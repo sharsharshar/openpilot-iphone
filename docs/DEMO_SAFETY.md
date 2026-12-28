@@ -47,7 +47,7 @@ Against these **[inference]**: this project does not meet the driver monitoring 
 - **Physical switch back to stock.** One switch within reach of the safety driver that removes power from the intercept relay coil, so that the contacts join camera and car **[plan]**. It must work with the ESP32 hung. It does not replace the harder restore: ignition off, remove the harness, plug the camera back into its own connector. Unplugging only a harness box leaves the camera disconnected ([comma harness README](https://github.com/commaai/hardware/blob/master/harness/README.md)).
 - The stop button in the gate (`gate_set_estop`) is a second layer, in software. It is not the switch.
 - Do not switch from stock to intercept while moving **[plan]**. Switching to stock at any time is the safe direction, though the car may still log a camera fault **[inference]**.
-- Phone in Do Not Disturb, Auto-Lock off (the app's live view does not hold the screen awake itself), nothing else running **[plan]**.
+- Phone in Do Not Disturb, Auto-Lock off (the app also keeps the screen on), nothing else running **[plan]**.
 
 ### Roles **[plan]**
 
