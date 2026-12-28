@@ -1,0 +1,173 @@
+menu "openpilot link bridge"
+
+    config OPL_CAR_TX_ENABLED
+        bool "DANGER: allow car safety modes (the firmware can steer and brake a car)"
+        default n
+        help
+            WARNING. With this on, a phone that holds the key can put the bridge into a car safety mode, energise the
+            relay and send steering and acceleration commands on the car's CAN bus. The limits are openpilot's, applied by
+            firmware/gate. This firmware has never run on hardware, is not certified and has no memory protection of the
+            safety state. Leave it off unless the car is on a closed course and a driver can take over at any moment.
+            The build fails without a provisioned key.
+
+    config OPL_KEY_FILE
+        string "File with the 32 byte link key, 64 hex digits"
+        default "secrets.key"
+        help
+            Relative to firmware/esp32. git ignores secrets.*. The same file goes into the phone app as opl.key.
+
+    choice OPL_TRANSPORT
+        prompt "Transport to the phone"
+        default OPL_TRANSPORT_WIFI if SOC_WIFI_SUPPORTED
+        default OPL_TRANSPORT_USB_NCM
+
+        config OPL_TRANSPORT_WIFI
+            bool "Wi-Fi access point (WPA2/WPA3), UDP"
+            depends on SOC_WIFI_SUPPORTED
+
+        config OPL_TRANSPORT_USB_NCM
+            bool "USB Ethernet (NCM) on the native USB port, UDP"
+            depends on SOC_USB_OTG_SUPPORTED
+
+        config OPL_TRANSPORT_QEMU_ETH
+            bool "Test only: the emulated Ethernet of QEMU (esp32)"
+            depends on IDF_TARGET_ESP32 && ETH_USE_OPENETH
+    endchoice
+
+    config OPL_WIFI_SSID
+        string "Access point name"
+        default "opl-bridge"
+        depends on OPL_TRANSPORT_WIFI
+
+    config OPL_WIFI_PASS_FILE
+        string "File with the access point password"
+        default "secrets.wifi"
+        depends on OPL_TRANSPORT_WIFI
+
+    config OPL_WIFI_CHANNEL
+        int "Wi-Fi channel"
+        default 6
+        range 1 13
+        depends on OPL_TRANSPORT_WIFI
+
+    menu "Pins (-1: not connected)"
+
+        config OPL_PIN_RELAY
+            int "Relay driver, high = intercept. Needs an external pull-down"
+            default 26 if IDF_TARGET_ESP32
+            default 18 if IDF_TARGET_ESP32C6
+            default 20 if IDF_TARGET_ESP32P4
+            default 4
+
+        config OPL_PIN_ESTOP
+            int "E-stop, normally closed switch to GND (high = pressed)"
+            default 27 if IDF_TARGET_ESP32
+            default 19 if IDF_TARGET_ESP32C6
+            default 21 if IDF_TARGET_ESP32P4
+            default 5
+
+        config OPL_PIN_LED
+            int "Status LED, high = on"
+            default 6 if IDF_TARGET_ESP32C5
+            default 1 if IDF_TARGET_ESP32P4
+            default 2
+
+        config OPL_PIN_IGNITION
+            int "Ignition sense, high = on (3.3 V logic only)"
+            default -1
+
+        config OPL_PIN_SERVO
+            int "Demo servo signal"
+            default 25 if IDF_TARGET_ESP32
+            default 3 if IDF_TARGET_ESP32C6
+            default 24 if IDF_TARGET_ESP32C5
+            default 2 if IDF_TARGET_ESP32P4
+            default 8
+
+        config OPL_PIN_CAN0_TX
+            int "CAN bus 0 (car side) TX to transceiver TXD"
+            default 21 if IDF_TARGET_ESP32
+            default 20 if IDF_TARGET_ESP32C6
+            default 8 if IDF_TARGET_ESP32C5
+            default 22 if IDF_TARGET_ESP32P4
+            default 6
+
+        config OPL_PIN_CAN0_RX
+            int "CAN bus 0 (car side) RX from transceiver RXD"
+            default 22 if IDF_TARGET_ESP32
+            default 21 if IDF_TARGET_ESP32C6
+            default 9 if IDF_TARGET_ESP32C5
+            default 23 if IDF_TARGET_ESP32P4
+            default 7
+
+        config OPL_PIN_CAN2_TX
+            int "CAN bus 2 (camera side) TX, needs a second controller"
+            default 22 if IDF_TARGET_ESP32C6
+            default 10 if IDF_TARGET_ESP32C5
+            default 32 if IDF_TARGET_ESP32P4
+            default -1
+
+        config OPL_PIN_CAN2_RX
+            int "CAN bus 2 (camera side) RX"
+            default 23 if IDF_TARGET_ESP32C6
+            default 23 if IDF_TARGET_ESP32C5
+            default 33 if IDF_TARGET_ESP32P4
+            default -1
+
+        config OPL_PIN_CAN1_TX
+            int "CAN bus 1 (third bus) TX, needs a third controller"
+            default 46 if IDF_TARGET_ESP32P4
+            default -1
+
+        config OPL_PIN_CAN1_RX
+            int "CAN bus 1 (third bus) RX"
+            default 47 if IDF_TARGET_ESP32P4
+            default -1
+    endmenu
+
+    config OPL_CAN_BITRATE
+        int "CAN bit rate (arbitration phase)"
+        default 500000
+
+    config OPL_CAN_FD_DATA_BITRATE
+        int "CAN FD data bit rate"
+        default 2000000
+        depends on SOC_TWAI_SUPPORT_FD
+
+    config OPL_CAN_TX_SINGLE_BUS
+        bool "Bench only: transmit on bus 0 when there is no second bus"
+        default n
+        help
+            Without both bus 0 and bus 2 the bridge cannot sit between camera and car, so by default its controller stays
+            listen-only and the relay is never energised. This lets a bench setup transmit on bus 0. The relay stays off.
+
+    config OPL_CAN_SIMULATED
+        bool "Test only: simulated car instead of CAN controllers"
+        default n
+        help
+            The CAN pins and the relay pin are never driven. Console keys: c cruise, b brake, s car status, p panic, h hang the gate task.
+
+    config OPL_BUS_OFF_WAIT_MS
+        int "After bus-off: stay listen-only this long (ms)"
+        default 1000
+        range 100 60000
+
+    config OPL_WDT_MS
+        int "Hardware watchdog timeout (ms)"
+        default 200
+        range 50 1000
+
+    config OPL_LINK_RELEASE_MS
+        int "Release the relay this long after the last heartbeat (ms, 0: the gate's timeout, as panda)"
+        default 0
+
+    config OPL_SERVO_MAX_CURVATURE_E4
+        int "Curvature at full servo deflection, in 0.0001 1/m"
+        default 200
+        range 1 2000
+
+    config OPL_SELFTEST
+        bool "Test only: run the scripted self-test instead of the bridge (no pins, CAN or radio)"
+        default n
+
+endmenu

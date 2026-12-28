@@ -140,7 +140,7 @@ static uint64_t get64(const uint8_t *p) { return (uint64_t)get32(p) | ((uint64_t
 static void putf(uint8_t *p, float f) { uint32_t u; memcpy(&u, &f, 4); put32(p, u); }
 static float getf(const uint8_t *p) { uint32_t u = get32(p); float f; memcpy(&f, &u, 4); return f; }
 // Bit test, so that -ffast-math cannot remove it.
-static bool finitef(float f) { uint32_t u; memcpy(&u, &f, 4); return (u & 0x7f800000u) != 0x7f800000u; }
+static bool float_ok(float f) { uint32_t u; memcpy(&u, &f, 4); return (u & 0x7f800000u) != 0x7f800000u; }
 
 // ---- payloads ----
 size_t opl_pack_hello(uint8_t *out, size_t cap, uint32_t phone_nonce) {
@@ -260,7 +260,7 @@ bool opl_unpack_health(const uint8_t *p, size_t len, opl_health_t *out) {
 }
 
 size_t opl_pack_model_cmd(uint8_t *out, size_t cap, const opl_model_cmd_t *v) {
-  if (cap < OPL_MODEL_CMD_LEN || !finitef(v->desired_curvature) || !finitef(v->desired_accel) || !finitef(v->v_ego_used) ||
+  if (cap < OPL_MODEL_CMD_LEN || !float_ok(v->desired_curvature) || !float_ok(v->desired_accel) || !float_ok(v->v_ego_used) ||
       v->should_stop > 1 || v->valid > 1) return 0;
   put32(out, v->frame_id);
   putf(out + 4, v->desired_curvature);
@@ -273,7 +273,7 @@ size_t opl_pack_model_cmd(uint8_t *out, size_t cap, const opl_model_cmd_t *v) {
 }
 
 bool opl_unpack_model_cmd(const uint8_t *p, size_t len, opl_model_cmd_t *out) {
-  if (len != OPL_MODEL_CMD_LEN || !finitef(getf(p + 4)) || !finitef(getf(p + 8)) || !finitef(getf(p + 12)) ||
+  if (len != OPL_MODEL_CMD_LEN || !float_ok(getf(p + 4)) || !float_ok(getf(p + 8)) || !float_ok(getf(p + 12)) ||
       p[16] > 1 || p[17] > 1) return false;
   out->frame_id = get32(p);
   out->desired_curvature = getf(p + 4);
@@ -286,7 +286,7 @@ bool opl_unpack_model_cmd(const uint8_t *p, size_t len, opl_model_cmd_t *out) {
 }
 
 size_t opl_pack_car_state(uint8_t *out, size_t cap, const opl_car_state_t *v) {
-  if (cap < OPL_CAR_STATE_LEN || !finitef(v->v_ego) || v->v_ego_valid > 1 || v->brake > 1 || v->gas > 1 ||
+  if (cap < OPL_CAR_STATE_LEN || !float_ok(v->v_ego) || v->v_ego_valid > 1 || v->brake > 1 || v->gas > 1 ||
       v->cruise_engaged > 1) return 0;
   putf(out, v->v_ego);
   out[4] = v->v_ego_valid;
@@ -297,7 +297,7 @@ size_t opl_pack_car_state(uint8_t *out, size_t cap, const opl_car_state_t *v) {
 }
 
 bool opl_unpack_car_state(const uint8_t *p, size_t len, opl_car_state_t *out) {
-  if (len != OPL_CAR_STATE_LEN || !finitef(getf(p)) || p[4] > 1 || p[5] > 1 || p[6] > 1 || p[7] > 1) return false;
+  if (len != OPL_CAR_STATE_LEN || !float_ok(getf(p)) || p[4] > 1 || p[5] > 1 || p[6] > 1 || p[7] > 1) return false;
   out->v_ego = getf(p);
   out->v_ego_valid = p[4];
   out->brake = p[5];

@@ -1,0 +1,6 @@
+# Only for chips with native USB. Fetched from the ESP component registry at the first build.
+dependencies:
+  espressif/esp_tinyusb:
+    version: "~1.7.0"
+    rules:
+      - if: "target in [esp32s2, esp32s3, esp32p4]"

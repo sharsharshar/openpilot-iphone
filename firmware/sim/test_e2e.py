@@ -57,8 +57,8 @@ class Rig:
       out["relay"] = (self.sim.first("relay", "0", t0, timeout) - t0) / 1000
     time.sleep(0.4)
     s = self.sim.stats()
-    out["phone_tx"] = (s["last_tx_phone_us"] - t0) / 1000
-    if relay:
+    if relay:  # otherwise the phone rightly goes on sending its inactive commands
+      out["phone_tx"] = (s["last_tx_phone_us"] - t0) / 1000
       out["any_tx"] = (max(s["last_tx_phone_us"], s["last_tx_fwd_us"]) - t0) / 1000
       out["car_no_steer"] = s["car_steer_gap_max_us"] / 1000
       assert s["relay"] == 0 and s["controls"] == 0, s
@@ -415,6 +415,7 @@ def brake():
     r.sim.cmd("brake 1")
     out = r.measure(t0, relay=False)
     assert out["controls"] < 130, out
+    out["end"] += "; forwarding goes on and the phone goes on sending inactive commands"
     return out
   finally:
     r.close()
@@ -428,6 +429,7 @@ def cruise_off():
     r.sim.cmd("cruise 0")
     out = r.measure(t0, relay=False)
     assert out["controls"] < 130, out
+    out["end"] += "; forwarding goes on and the phone goes on sending inactive commands"
     return out
   finally:
     r.close()
@@ -467,32 +469,58 @@ def relay_stuck():
 
 
 def loss(p: float, resync: bool, seconds: float, seed: int = 1):
-  """Loss in both directions while driving a sine of curvature and acceleration."""
+  """Loss in both directions while driving a sine of curvature and acceleration. When controls drop, the test does what a
+  driver would: cruise off and on again."""
   r = Rig(sim=("--seed", str(seed)), phone=("--resync",) if resync else ())
   try:
     r.engage()
     r.sim.cmd(f"loss {p}")
+    r.sim.cmd("mark")
     a, pa = r.sim.stats(), r.phone.stats()
     start = len(r.sim.lines)
-    time.sleep(seconds)
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+      time.sleep(0.2)
+      if r.sim.stats()["controls"] == 0:
+        r.sim.cmd("cruise 0")
+        time.sleep(0.3)
+        t = r.sim.cmd("cruise 1")
+        r.sim.first("controls", "1", t, timeout=5)
     b, pb = r.sim.stats(), r.phone.stats()
     drops = sum(1 for e in r.sim.events(start) if e[1:] == ("controls", "0"))
     rel = sum(1 for e in r.sim.events(start) if e[1:] == ("relay", "0"))
     steer = (pb["steer_returned"] - pa["steer_returned"]) + (pb["steer_rejected"] - pa["steer_rejected"])
     rejected = pb["steer_rejected"] - pa["steer_rejected"]
     assert rel == 0 and b["faults"] == 0 and b["takeovers"] == 0, (rel, b)
-    return {"controls_drops": drops, "seconds": seconds, "heartbeats_per_s": round((b["heartbeats"] - a["heartbeats"]) / seconds, 1),
-            "frames_blocked": b["gate_tx_blocked"] - a["gate_tx_blocked"],
-            "frames_sent": b["gate_tx_sent"] - a["gate_tx_sent"],
+    return {"seconds": seconds, "controls_drops": drops, "heartbeat_gap_max_ms": b["heartbeat_gap_max_us"] // 1000,
+            "heartbeats_per_s": round((b["heartbeats"] - a["heartbeats"]) / seconds, 1),
             "steer_rejected_pct": round(100 * rejected / max(1, steer), 1), "resyncs": pb["resyncs"],
-            "lost_datagrams": b["net_lost"] - a["net_lost"], "end": f"relay={b['relay']} controls={b['controls']}"}
+            "frames_blocked_of": f"{b['gate_tx_blocked'] - a['gate_tx_blocked']}/"
+                                 f"{b['gate_tx_sent'] + b['gate_tx_blocked'] - a['gate_tx_sent'] - a['gate_tx_blocked']}",
+            "lost_datagrams": b["net_lost"] - a["net_lost"]}
+  finally:
+    r.close()
+
+
+def rough_network(seconds: float = 8.0):
+  """Delay, jitter, loss, duplication and reordering together. Copies and overtaken datagrams must do nothing."""
+  r = Rig(sim=("--delay", "5", "--jitter", "40", "--loss", "0.02", "--dup", "0.05", "--reorder", "0.05", "--seed", "3"))
+  try:
+    r.engage()
+    a, pa = r.sim.stats(), r.phone.stats()
+    s = r.stays_engaged(seconds)
+    pb = r.phone.stats()
+    assert s["faults"] == 0 and s["takeovers"] == 0 and s["rx_replay"] > a["rx_replay"], s
+    return {"end": f"stays engaged; {s['rx_replay'] - a['rx_replay']} copies or overtaken datagrams refused, steering frames "
+                   f"blocked {pb['steer_rejected'] - pa['steer_rejected']} of "
+                   f"{pb['steer_rejected'] + pb['steer_returned'] - pa['steer_rejected'] - pa['steer_returned']}"}
   finally:
     r.close()
 
 
 SCENARIOS = {f.__name__: f for f in (normal, kill, kill_ignition_off, kill_link_release, freeze, freeze_short, hang, link_cut,
                                      stall, reboot, bridge_restart, second_phone, wrong_key, replay_live, replay_after_reboot,
-                                     withheld_hello, estop, brake, cruise_off, firmware_hang, relay_stuck)}
+                                     withheld_hello, estop, brake, cruise_off, firmware_hang, relay_stuck, rough_network)}
 TIMES = ("controls", "relay", "phone_tx", "any_tx", "car_no_steer", "reconnect")
 
 
@@ -510,6 +538,8 @@ def main():
   p.add_argument("--repeats", type=int, default=1)
   p.add_argument("--loss-seconds", type=float, default=8.0)
   p.add_argument("--no-build", action="store_true")
+  p.add_argument("--seed", type=int, default=1)
+  p.add_argument("--loss-pct", type=int, nargs="+", default=[1, 5, 20])
   p.add_argument("names", nargs="*", help=f"{' '.join(SCENARIOS)} loss")
   a = p.parse_args()
   if not a.no_build:
@@ -518,11 +548,11 @@ def main():
   failed = []
   for name in names:
     if name == "loss":
-      for pct in (1, 5, 20):
+      for pct in a.loss_pct:
         for resync in (False, True):
           label = f"loss {pct}%{' resync' if resync else ''}"
           try:
-            r = loss(pct / 100, resync, a.loss_seconds)
+            r = loss(pct / 100, resync, a.loss_seconds, a.seed)
             print(f"{label:20s} " + " ".join(f"{k}={v}" for k, v in r.items()), flush=True)
           except Exception:
             failed.append(label)

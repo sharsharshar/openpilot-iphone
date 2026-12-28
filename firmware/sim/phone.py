@@ -132,6 +132,7 @@ class Phone:
     self.engaged = False
     self.hung = False
     self.send_control = True    # False: no CAN_TX from the controller (a test sends its own)
+    self.beat = True            # False: the step keeps running and sends no heartbeat
     self.desired = (0.0, 0.0)
     self.frame = 0
     self.verdict = {}           # (addr, "returned"/"rejected") -> count
@@ -234,7 +235,8 @@ class Phone:
     CC.actuators.longControlState = "pid" if self.engaged else "off"
     _, can_sends = self.CI.apply(CC.as_reader(), nanos)
 
-    self.lib.opl_client_alive(self.client, now_us(), self.engaged)
+    if self.beat:
+      self.lib.opl_client_alive(self.client, now_us(), self.engaged)
     if self.send_control:
       self.send_frames(can_sends)
     self.flush()

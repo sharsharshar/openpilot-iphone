@@ -6,7 +6,9 @@
 //  - call node_init only after slow start-up work (the gate counts its tick deadline from there),
 //  - receive at most a few dozen datagrams and CAN frames between two node_poll calls, so that a flood cannot keep
 //    node_poll from running,
-//  - call gate_set_estop and gate_set_ignition_line itself.
+//  - call gate_set_estop and gate_set_ignition_line itself,
+//  - give random32 a true random source (ESP32: esp_random with the radio on). If session numbers repeat after a restart,
+//    a recording of an earlier session can be played back.
 #ifndef NODE_H
 #define NODE_H
 #include <stddef.h>

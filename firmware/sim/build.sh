@@ -11,7 +11,7 @@ CC=${CC:-cc}
 inc="-I$root/firmware/gate -I$root/firmware/node -I$root/link -I$here"
 # gate.c gets what it gets on the ESP32, as far as a host compiler allows. clang has no single-precision-constant.
 gate="-std=gnu11 -Os -funsigned-char -ffp-contract=fast"
-if $CC -fsingle-precision-constant -x c -c /dev/null -o "$obj/probe.o" 2>/dev/null; then gate="$gate -fsingle-precision-constant"; fi
+if $CC -Werror -fsingle-precision-constant -x c -c /dev/null -o "$obj/probe.o" 2>/dev/null; then gate="$gate -fsingle-precision-constant"; fi
 warn="-Wall -Wextra -Werror"
 $CC $gate $warn -g $inc -I"$root/firmware/gate/vendor" -DGATE_CAR_TX_ENABLED=1 -c "$root/firmware/gate/gate.c" -o "$obj/gate.o"
 for src in "$root/firmware/node/node.c" "$root/link/opl_proto.c" "$here/car.c" "$here/sim.c"; do

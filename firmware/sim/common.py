@@ -38,7 +38,8 @@ def prepare():
   for path in (KEY_FILE, OTHER_KEY_FILE):
     if not path.exists():
       path.write_text(os.urandom(32).hex() + "\n")
-  subprocess.check_call([str(SIM_DIR / "build.sh"), str(BUILD / "sim")])
+  if not os.environ.get("NO_BUILD"):  # run_tests.sh builds once, then runs scripts in parallel
+    subprocess.check_call([str(SIM_DIR / "build.sh"), str(BUILD / "sim")])
 
 
 def free_port() -> int:

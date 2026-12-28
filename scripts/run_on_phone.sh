@@ -13,14 +13,17 @@
 #   DEVELOPMENT_TEAM   your team id; or put it in ios/Local.xcconfig (docs/DEVICE_DAY.md)
 #   BUNDLE_ID          bundle identifier; default from ios/Local.xcconfig, else com.example.openpilotphone
 #   DEVICE             device name or UDID; default: the only iPhone devicectl lists
-#   PROGRAM            ANE program for selftest-ane and live (dropin_io16, A_io16, base_io16, coremlc)
+#   PROGRAM            ANE program for selftest-ane (dropin_io16, A_io16, base_io16, coremlc)
 #   SKIP_BUILD=1       use the app already on the phone
 #
-# The devicectl and xcodebuild options follow Apple's documentation; this script has not been run on a Mac.
+# Not run on a Mac. Checked against Apple's "Interacting with devices using the command line": list devices,
+# device install app, device process launch, device copy from and the appDataContainer options. Not checked there
+# (third-party reports or memory): --console, --terminate-existing, app flags after "--", the key names in the
+# device list's JSON, and xcodebuild's -allowProvisioning... options.
 set -eu
 cd "$(dirname "$0")/.."
 MODE=${1:-ladder}
-case "$MODE" in ladder|selftest|selftest-ane|probe|live|fetch) ;; *) sed -n '2,20p' "$0"; exit 2 ;; esac
+case "$MODE" in ladder|selftest|selftest-ane|probe|live|fetch) ;; *) sed -n '2,23p' "$0"; exit 2 ;; esac
 
 xcconfig_value() {   # value of $1 in ios/Local.xcconfig, or nothing
     [ -f ios/Local.xcconfig ] && sed -n "s|^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([^ /]*\).*|\1|p" ios/Local.xcconfig | tail -n 1 || true

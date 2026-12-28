@@ -3,8 +3,9 @@
 Goal: one unattended run on the iPhone that answers what the Neural Engine will take, how fast it is, and how close
 its numbers are.
 
-Nothing below has been run on a Mac or an iPhone. The Xcode and `devicectl` steps follow Apple's documentation.
-Steps marked (unverified) are from memory or from third parties.
+Nothing below has been run on a Mac or an iPhone. Developer Mode and the basic `devicectl` commands were checked
+against Apple's documentation. Steps marked (unverified) are from memory or from third parties, and the script's header
+lists the options it could not check.
 
 ## You need
 
@@ -75,7 +76,8 @@ The top of `ane_ladder.txt` is one line per step: status, compile and load secon
 milliseconds, output error, pass. Details and Apple's own error text follow.
 
 Errors are compared with the float32 reference outputs in `fixtures/`. `pass = 1` means every step was inside the
-self-test limits (mean difference under 0.05, largest under 3.0). The model runs at 20 frames per second, so a frame
+self-test limits (mean difference under 0.05, largest under 3.0); `steps` is how many were checked, 80 when nothing
+was cut short for being slow. The model runs at 20 frames per second, so a frame
 has 50 ms for packing, evaluating and unpacking together.
 
 | step | what it asks | if it fails |

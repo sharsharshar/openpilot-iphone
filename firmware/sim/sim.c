@@ -55,6 +55,8 @@ static struct {
   uint32_t tx_phone, tx_fwd;
   uint64_t last_tx_phone_us, last_tx_fwd_us;
   uint32_t model_cmds;
+  uint32_t heartbeats_seen;
+  uint64_t last_heartbeat_us, heartbeat_gap_max_us;
   // car
   car_t car;
 } sim;
@@ -235,6 +237,14 @@ static void check_state(void) {
   node_info_t i;
   gate_get_status(&s);
   node_get_info(node, &i);
+  if (i.heartbeats != sim.heartbeats_seen) {
+    const uint64_t now = mono_us();
+    if (sim.last_heartbeat_us && now - sim.last_heartbeat_us > sim.heartbeat_gap_max_us) {
+      sim.heartbeat_gap_max_us = now - sim.last_heartbeat_us;
+    }
+    sim.last_heartbeat_us = now;
+    sim.heartbeats_seen = i.heartbeats;
+  }
 #define CHANGED(field, name) \
   if (!shown.valid || s.field != shown.s.field) event(name " %u", (unsigned)s.field)
   CHANGED(controls_allowed, "controls");
@@ -334,6 +344,7 @@ static void print_stats(void) {
   P("heartbeats", i.heartbeats);
   P("model_cmds", i.model_cmds);
   P("link_releases", i.link_releases);
+  P("heartbeat_gap_max_us", sim.heartbeat_gap_max_us);
   P("net_in", sim.net_in);
   P("net_lost", sim.net_lost);
   P("car_steer_rx", sim.car.steer_rx);
@@ -366,7 +377,10 @@ static void command(char *line) {
   else if (!strcmp(name, "relaystuck")) {
     sim.relay_stuck = v != 0;
     if (sim.relay_stuck) set_relay_line(false);
-  } else if (!strcmp(name, "mark")) car_mark(&sim.car, now);
+  } else if (!strcmp(name, "mark")) {
+    car_mark(&sim.car, now);
+    sim.heartbeat_gap_max_us = 0;
+  }
   else if (!strcmp(name, "stats")) print_stats();
   else if (!strcmp(name, "quit")) exit(0);
   else fprintf(stderr, "unknown command: %s\n", name);
