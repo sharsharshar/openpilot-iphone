@@ -1,7 +1,9 @@
 # ESP32 bridge firmware
 
 **Parked since 2026-12-28.** The car demo will use a red panda for control. The last full run of `tools/test.sh` was before the
-final change to `../node/node.c`; the host and simulator tests passed after it.
+final change to `../node/node.c`; the host and simulator tests passed after it. One gap is
+left: `../node/tests/mutate.py` catches 56 of 57 broken rules, because no test notices when the clock margin on a carried
+heartbeat age is removed, so that script and `../sim/run_tests.sh` exit with an error.
 
 `firmware/node` and `firmware/gate` with a platform layer for ESP-IDF 5.5.1. The same sources build for esp32, esp32s2,
 esp32s3, esp32c3, esp32c5, esp32c6 and esp32p4.
